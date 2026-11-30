@@ -6,7 +6,8 @@
 #
 # At the time: database first (all or nothing), then the notification function,
 # then the web app (main moves up to the release branch), then the release goes
-# public so phones see the update. If a step fails, the ones after it don't run.
+# public so phones see the update, then every phone gets a notification about it.
+# If a step fails, the ones after it don't run.
 #
 # Secret: SUPABASE_ACCESS_TOKEN (a Supabase personal access token).
 name: Release
@@ -67,6 +68,14 @@ jobs:
           code=$(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $SUPABASE_ACCESS_TOKEN" \
             "https://api.supabase.com/v1/projects/$PROJECT_REF")
           test "$code" = 200
+          # The service key the notification step will use, and that the gateway takes it.
+          key=$(curl -s -H "Authorization: Bearer $SUPABASE_ACCESS_TOKEN"             "https://api.supabase.com/v1/projects/$PROJECT_REF/api-keys" | jq -r '.[] | select(.name == "service_role") | .api_key')
+          test -n "$key"
+          code=$(curl -s -o /tmp/gw.txt -w '%{http_code}' -X POST -H "Authorization: Bearer $key"             -H 'Content-Type: application/json' --data '{"type":"app_update","version":"'"$VERSION"'","dry":true}'             "https://$PROJECT_REF.supabase.co/functions/v1/push")
+          echo "push function: $code $(cat /tmp/gw.txt)"
+          # Before the new function is out, the old one answers 401 "Unauthorized" itself:
+          # the gateway let the key through. A gateway refusal would be JSON.
+          grep -qx 'ready|Unauthorized' /tmp/gw.txt
           echo "Ready: v$VERSION"
 
       - name: Wait for the time
@@ -113,5 +122,14 @@ jobs:
             fi
             sleep 20
           done
-          echo "The web app didn't show $VERSION within 10 minutes" >&2
-          exit 1
+          # Phones already have it; the notification still goes out.
+          echo "::warning::The web app didn't show $VERSION within 10 minutes"
+
+      - name: Tell everyone
+        if: env.SKIP != '1' && env.DRY_RUN != 'true'
+        run: |
+          set -euo pipefail
+          key=$(curl -s -H "Authorization: Bearer $SUPABASE_ACCESS_TOKEN"             "https://api.supabase.com/v1/projects/$PROJECT_REF/api-keys" | jq -r '.[] | select(.name == "service_role") | .api_key')
+          code=$(curl -s -o /tmp/out.txt -w '%{http_code}' -X POST -H "Authorization: Bearer $key"             -H 'Content-Type: application/json' --data '{"type":"app_update","version":"'"$VERSION"'"}'             "https://$PROJECT_REF.supabase.co/functions/v1/push")
+          echo "$code $(cat /tmp/out.txt)"
+          test "$code" = 200
