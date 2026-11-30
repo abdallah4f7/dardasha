@@ -77,7 +77,7 @@ jobs:
           echo "push function: $code $(cat /tmp/gw.txt)"
           # Before the new function is out, the old one answers 401 "Unauthorized" itself:
           # the gateway let the key through. A gateway refusal would be JSON.
-          grep -qx 'ready|Unauthorized' /tmp/gw.txt
+          grep -qxE 'ready|Unauthorized' /tmp/gw.txt
           echo "Ready: v$VERSION"
 
       - name: Wait for the time
