@@ -1,7 +1,7 @@
--- What 1.4.4 adds to the database (also at the end of schema.sql).
+-- What 1.5.0 adds to the database (also at the end of schema.sql).
 -- Run once by .github/workflows/release.yml before the update goes out.
 
--- ───────────── Ticks, online, blocking (1.4.4) ─────────────
+-- ───────────── Ticks, online, blocking (1.5.0) ─────────────
 -- Each member's copy of a chat remembers when their phone last got its messages
 -- (one tick → two ticks) and when they last read it (two coloured ticks).
 alter table public.conversation_members add column if not exists delivered_at timestamptz;
@@ -149,7 +149,7 @@ begin
   end loop;
 end $$;
 
--- ───────────── Home-made emojis (1.4.4) ─────────────
+-- ───────────── Home-made emojis (1.5.0) ─────────────
 -- A picture in the media bucket; messages carry its path, so anyone who got one can keep it.
 create table if not exists public.saved_emojis (
   user_id uuid not null default auth.uid() references public.profiles(id) on delete cascade,
