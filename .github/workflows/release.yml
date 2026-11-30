@@ -21,7 +21,7 @@ on:
     inputs:
       version:
         description: 'Version to publish'
-        default: '1.4.4'
+        default: '1.5.0'
       dry_run:
         description: 'Only check that everything is ready'
         type: boolean
@@ -34,7 +34,7 @@ permissions:
 concurrency: release
 
 env:
-  VERSION: ${{ inputs.version || '1.4.4' }}
+  VERSION: ${{ inputs.version || '1.5.0' }}
   PUBLISH_AT: '2026-12-03T13:00:00Z'
   PROJECT_REF: ltoemjqnzpivziwmxpjk
   SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
