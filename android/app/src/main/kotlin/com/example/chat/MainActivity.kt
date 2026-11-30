@@ -4,6 +4,8 @@ import android.content.ComponentName
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Canvas
+import android.media.RingtoneManager
+import android.net.Uri
 import android.os.Build
 import androidx.core.content.FileProvider
 import com.cloudwebrtc.webrtc.FlutterWebRTCPlugin
@@ -14,9 +16,30 @@ import io.flutter.plugin.common.MethodChannel
 import java.io.ByteArrayOutputStream
 import java.io.File
 
+private const val PICK_SOUND = 41
+
 class MainActivity : FlutterActivity() {
+    /** Waiting for the phone's sound picker to close. */
+    private var pickingSound: MethodChannel.Result? = null
+
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        // The phone's own notification sounds; people can add their own files there too.
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "dardasha/sounds").setMethodCallHandler { call, result ->
+            if (call.method != "pick") return@setMethodCallHandler result.notImplemented()
+            pickingSound?.success(null)
+            pickingSound = result
+            val current = call.argument<String>("current")
+            startActivityForResult(
+                Intent(RingtoneManager.ACTION_RINGTONE_PICKER).apply {
+                    putExtra(RingtoneManager.EXTRA_RINGTONE_TYPE, RingtoneManager.TYPE_NOTIFICATION)
+                    putExtra(RingtoneManager.EXTRA_RINGTONE_SHOW_SILENT, false)
+                    putExtra(RingtoneManager.EXTRA_RINGTONE_SHOW_DEFAULT, false)
+                    if (current != null) putExtra(RingtoneManager.EXTRA_RINGTONE_EXISTING_URI, Uri.parse(current))
+                },
+                PICK_SOUND,
+            )
+        }
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "dardasha/screen").setMethodCallHandler { call, result ->
             val intent = Intent(this, ScreenShareService::class.java)
             when (call.method) {
@@ -54,7 +77,20 @@ class MainActivity : FlutterActivity() {
                     CameraFx.brightness = call.argument<Double>("brightness")!!.toFloat()
                     CameraFx.gray = call.argument<Double>("gray")!!.toFloat()
                     CameraFx.blurFaces = call.argument<Boolean>("blur")!!
+                    CameraFx.filter = call.argument<String>("filter")!!
                     result.success(null)
+                }
+                "voice" -> {
+                    VoiceFx.voice = call.argument<String>("voice")!!
+                    try {
+                        FlutterWebRTCPlugin.sharedSingleton.audioProcessingController.capturePostProcessing.apply {
+                            removeProcessor(VoiceFx)
+                            addProcessor(VoiceFx)
+                        }
+                        result.success(true)
+                    } catch (_: Exception) {
+                        result.success(false) // WebRTC isn't set up yet; the call sounds as it is
+                    }
                 }
                 else -> result.notImplemented()
             }
@@ -75,6 +111,23 @@ class MainActivity : FlutterActivity() {
                 result.error("share", e.message, null)
             }
         }
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode != PICK_SOUND) return
+        val result = pickingSound ?: return
+        pickingSound = null
+        @Suppress("DEPRECATION")
+        val uri = data?.getParcelableExtra<Uri>(RingtoneManager.EXTRA_RINGTONE_PICKED_URI)
+        if (resultCode != RESULT_OK || uri == null) return result.success(null)
+        val title = try {
+            RingtoneManager.getRingtone(this, uri)?.getTitle(this)
+        } catch (_: Exception) {
+            null
+        }
+        result.success(mapOf("uri" to uri.toString(), "title" to (title ?: "")))
     }
 
     private fun sendIntent(mime: String, text: String?, path: String?) = Intent(Intent.ACTION_SEND).apply {

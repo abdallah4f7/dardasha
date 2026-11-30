@@ -16,6 +16,17 @@ type Push = {
   notification?: (lang: Lang) => { title: string; body: string };
   tag?: string;
   call?: boolean;
+  // Who it is from, for phones that gave this person their own sound.
+  from?: string;
+};
+
+type Token = {
+  token: string;
+  lang: string;
+  messages_on: boolean;
+  calls_on: boolean;
+  channel: string | null;
+  people: Record<string, string> | null;
 };
 
 // ───── Google OAuth token for FCM, cached until shortly before it expires ─────
@@ -63,17 +74,27 @@ async function accessToken() {
 
 async function sendTo(userIds: string[], push: Push) {
   if (userIds.length === 0) return;
-  const { data: rows } = await admin.from('push_tokens').select('token, lang').in('user_id', userIds);
-  if (!rows?.length) return;
+  const { data } = await admin
+    .from('push_tokens')
+    .select('token, lang, messages_on, calls_on, channel, people')
+    .in('user_id', userIds);
+  // Each phone chose in its settings whether it wants calls and messages at all.
+  // An ended call still goes through, so a ringing phone stops.
+  const rows = ((data ?? []) as Token[]).filter((r) =>
+    push.call ? push.data.type !== 'call' || r.calls_on : r.messages_on
+  );
+  if (!rows.length) return;
   const auth = await accessToken();
   await Promise.all(
-    rows.map(async ({ token, lang }) => {
+    rows.map(async ({ token, lang, channel, people }) => {
+      // The phone made a channel for each sound it uses; the channel decides the sound.
+      const channelId = (push.from && people?.[push.from]) || channel || 'messages_v2';
       const message: Record<string, unknown> = {
         token,
         data: push.data,
         android: push.call
           ? { priority: 'HIGH', ttl: '45s' }
-          : { priority: 'HIGH', notification: { channel_id: 'messages_v2', tag: push.tag } },
+          : { priority: 'HIGH', notification: { channel_id: channelId, tag: push.tag } },
       };
       if (push.notification) message.notification = push.notification(lang === 'en' ? 'en' : 'ar');
       const res = await fetch(`https://fcm.googleapis.com/v1/projects/${account.project_id}/messages:send`, {
@@ -144,8 +165,10 @@ async function onMessage(uid: string, messageId: string) {
   await sendTo(
     (members ?? []).map((r) => r.user_id),
     {
+      from: uid,
       data: {
         type: 'message',
+        sender_id: uid,
         conversation_id: m.conversation_id,
         is_group: String(conv.is_group),
         chat_title: conv.is_group ? (conv.name ?? '') : '',
@@ -202,6 +225,7 @@ async function onFriend(uid: string, to: string, accepted: boolean) {
   if (!f || (f.status === 'accepted') !== accepted) return;
   const name = (await profile(uid))?.display_name ?? '';
   await sendTo([to], {
+    from: uid,
     data: { type: accepted ? 'friend_accept' : 'friend_request' },
     tag: accepted ? `friend_accept:${uid}` : `friend_request:${uid}`,
     notification: (lang) =>

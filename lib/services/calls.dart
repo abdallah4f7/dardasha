@@ -14,6 +14,7 @@ import '../pages/call_page.dart';
 import '../widgets/call_bubble.dart';
 import 'api.dart';
 import 'camera_fx.dart';
+import 'voice_fx.dart';
 import 'push.dart';
 
 /// Most people in one call, the caller included. Everyone connects to everyone
@@ -313,6 +314,7 @@ class CallSession extends ChangeNotifier {
   MediaStream? _local; // microphone
   MediaStream? _camera;
   MediaStream? _editedCamera; // browsers only, while a camera effect is on
+  MediaStream? _voiced; // browsers only, once a voice was picked
   MediaStream? _screen;
   Future<void>? _setupDone;
   bool _started = false;
@@ -353,6 +355,7 @@ class CallSession extends ChangeNotifier {
     await localRenderer.initialize();
     _local = await navigator.mediaDevices.getUserMedia({'audio': true, 'video': false});
     await CameraFx.reset();
+    await VoiceFx.reset();
     if (video) {
       _camera = await navigator.mediaDevices.getUserMedia({
         'audio': false,
@@ -387,7 +390,7 @@ class CallSession extends ChangeNotifier {
     p._pc = pc;
     await p.renderer.initialize();
     if (kIsWeb) await p._audio.initialize();
-    for (final t in _local!.getAudioTracks()) {
+    for (final t in (_voiced ?? _local!).getAudioTracks()) {
       await pc.addTrack(t, _local!);
     }
     if (offering) {
@@ -736,6 +739,21 @@ class CallSession extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// After a voice is picked. Browsers send the changed voice from the first time
+  /// one is picked to the end of the call, so a call that never picks one never
+  /// goes through the worklet.
+  Future<void> applyVoice() async {
+    await VoiceFx.apply();
+    if (!kIsWeb || _local == null || _voiced != null || VoiceFx.voice == 'normal') return;
+    _voiced = VoiceFx.startEditing(_local!);
+    final track = _voiced!.getAudioTracks().first;
+    for (final p in peers.values) {
+      for (final s in await p._pc?.getSenders() ?? <RTCRtpSender>[]) {
+        if (s.track?.kind == 'audio') await s.replaceTrack(track);
+      }
+    }
+  }
+
   void _routeCamera() {
     if (!kIsWeb) return;
     if (CameraFx.anyOn) {
@@ -842,7 +860,8 @@ class CallSession extends ChangeNotifier {
 
     _stopScreen(notify: false);
     CameraFx.stopEditing();
-    for (final s in [_local, _camera]) {
+    VoiceFx.stopEditing();
+    for (final s in [_local, _camera, _voiced]) {
       _stopStream(s);
     }
     for (final p in peers.values) {

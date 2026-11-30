@@ -4,7 +4,7 @@ import 'package:flutter_webrtc/flutter_webrtc.dart';
 
 bool get available => false;
 
-void set(double brightness, double gray, bool blur) {}
+void set(double brightness, double gray, bool blur, String filter) {}
 
 MediaStream start(MediaStream camera) => camera;
 

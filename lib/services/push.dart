@@ -16,14 +16,14 @@ import '../pages/friends_page.dart';
 import '../pages/reports_page.dart';
 import 'api.dart';
 import 'calls.dart';
+import 'settings.dart';
 
 const _callNotificationId = 7;
 const _flagInsistent = 4; // Android Notification.FLAG_INSISTENT: keep ringing
 
-// Android fixes a channel's sound when it is created, so Dardasha's own tones got new channel ids.
-const _messagesChannel = 'messages_v2';
+// Android fixes a channel's sound when it is created, so Dardasha's own tones got
+// new channel ids. Message channels come from Tone.channel.
 const _callsChannel = 'calls_v2';
-const _messageSound = RawResourceAndroidNotificationSound('dardasha_message');
 const _ringSound = RawResourceAndroidNotificationSound('dardasha_ring');
 
 /// Runs in its own isolate when a push arrives while the app is closed or in the background.
@@ -76,10 +76,38 @@ class Push {
   static bool _handledLaunch = false;
   static StreamSubscription<String>? _tokenSub;
 
+  /// Whether this device gets push notifications at all (Android with Firebase set up).
+  static bool get available => _ready;
+
   /// The chat on screen right now; its messages don't need a notification.
   static String? openConversation;
 
-  static bool get _isAr => Platform.localeName.toLowerCase().startsWith('ar');
+  static bool get _isAr => (Settings.language.value ?? Platform.localeName).toLowerCase().startsWith('ar');
+
+  static AndroidNotificationSound _sound(Tone t) =>
+      t.raw != null ? RawResourceAndroidNotificationSound(t.raw) : UriAndroidNotificationSound(t.uri!);
+
+  static String _channelName(Tone t) {
+    const names = {
+      'pop': ('نقرة', 'Pop'),
+      'bell': ('جرس', 'Bell'),
+      'bubble': ('فقاعات', 'Bubbles'),
+      'chime': ('رنّة', 'Chime'),
+    };
+    final messages = _isAr ? 'الرسائل' : 'Messages';
+    if (t.id == 'dardasha') return messages;
+    final name = t.id != null ? (_isAr ? names[t.id]!.$1 : names[t.id]!.$2) : t.title ?? '';
+    return '$messages · $name';
+  }
+
+  /// Makes sure the phone has [t]'s channel, so a push naming it plays its sound.
+  static Future<void> ensureChannel(Tone t) async {
+    await _local
+        .resolvePlatformSpecificImplementation<AndroidFlutterLocalNotificationsPlugin>()
+        ?.createNotificationChannel(
+          AndroidNotificationChannel(t.channel, _channelName(t), importance: Importance.high, sound: _sound(t)),
+        );
+  }
 
   static Future<void> init(GlobalKey<NavigatorState> navigatorKey) async {
     _navigatorKey = navigatorKey;
@@ -104,14 +132,9 @@ class Push {
     for (final old in const ['messages', 'calls']) {
       await android?.deleteNotificationChannel(channelId: old);
     }
-    await android?.createNotificationChannel(
-      AndroidNotificationChannel(
-        _messagesChannel,
-        _isAr ? 'الرسائل' : 'Messages',
-        importance: Importance.high,
-        sound: _messageSound,
-      ),
-    );
+    for (final t in {...Tone.builtIn, Settings.tone, ...Settings.people.values}) {
+      await ensureChannel(t);
+    }
     await android?.createNotificationChannel(
       AndroidNotificationChannel(
         _callsChannel,
@@ -132,7 +155,10 @@ class Push {
           ?.requestNotificationsPermission();
       final fm = FirebaseMessaging.instance;
       final token = await fm.getToken();
-      if (token != null) await _save(token);
+      if (token != null) {
+        await _save(token);
+        await syncSettings();
+      }
       _tokenSub ??= fm.onTokenRefresh.listen(_save);
 
       if (_handledLaunch) return;
@@ -147,6 +173,26 @@ class Push {
 
   static Future<void> _save(String token) =>
       db.rpc('register_push_token', params: {'t': token, 'l': _isAr ? 'ar' : 'en'});
+
+  /// Tells the server what this phone wants: whether to notify at all, and with
+  /// which sound (channel) for whom. Called after sign-in and after every change.
+  static Future<void> syncSettings() async {
+    if (!_ready) return;
+    try {
+      final token = await FirebaseMessaging.instance.getToken();
+      if (token == null) return;
+      for (final t in {Settings.tone, ...Settings.people.values}) {
+        await ensureChannel(t);
+      }
+      await db.from('push_tokens').update({
+        'lang': _isAr ? 'ar' : 'en',
+        'messages_on': Settings.messages,
+        'calls_on': Settings.calls,
+        'channel': Settings.tone.channel,
+        'people': {for (final e in Settings.people.entries) e.key: e.value.channel},
+      }).eq('token', token);
+    } catch (_) {}
+  }
 
   /// Before sign-out, so this phone stops getting the account's notifications.
   static Future<void> unregister() async {
@@ -168,6 +214,7 @@ class Push {
     if (n == null) return; // calls: the app is open, the call screen shows itself
     final convId = d['conversation_id'] as String?;
     if (convId != null && convId == openConversation) return;
+    final tone = Settings.toneFor(d['sender_id'] as String?);
     await _local.show(
       id: 0,
       title: n.title,
@@ -175,10 +222,10 @@ class Push {
       payload: jsonEncode(d),
       notificationDetails: NotificationDetails(
         android: AndroidNotificationDetails(
-          _messagesChannel,
-          _isAr ? 'الرسائل' : 'Messages',
+          tone.channel,
+          _channelName(tone),
           importance: Importance.high,
-          sound: _messageSound,
+          sound: _sound(tone),
           priority: Priority.high,
           icon: 'ic_notification',
           tag: convId ?? d['type'] as String?,

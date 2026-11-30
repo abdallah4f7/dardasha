@@ -12,6 +12,7 @@ import '../services/api.dart';
 import '../services/calls.dart';
 import '../services/camera_fx.dart';
 import '../services/push.dart';
+import '../services/voice_fx.dart';
 import '../widgets/avatar.dart';
 import '../widgets/common.dart';
 import 'new_chat_page.dart';
@@ -145,6 +146,14 @@ class _CallPageState extends State<CallPage> with WidgetsBindingObserver {
                 mainAxisSize: MainAxisSize.min,
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
+                  Text(l.t('faceFilters')),
+                  const SizedBox(height: 8),
+                  _Choices(
+                    options: [for (final f in CameraFx.filters) (f, _filterIcons[f]!, l.t('filter_$f'))],
+                    selected: CameraFx.filter,
+                    onSelected: (f) => change(() => CameraFx.filter = f),
+                  ),
+                  const SizedBox(height: 12),
                   Text(l.t('brightness')),
                   Slider(
                     min: -1,
@@ -168,6 +177,41 @@ class _CallPageState extends State<CallPage> with WidgetsBindingObserver {
       ),
     ).then((_) {
       if (mounted) setState(() {}); // the button lights up while an effect is on
+    });
+  }
+
+  /// Voices for this device's microphone; everyone in the call hears the change.
+  void _voices() {
+    final l = L.of(context);
+    showModalBottomSheet<void>(
+      context: context,
+      showDragHandle: true,
+      barrierColor: Colors.transparent,
+      builder: (c) => StatefulBuilder(
+        builder: (c, setSheet) => SafeArea(
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(20, 0, 20, 16),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(l.t('voiceEffects')),
+                const SizedBox(height: 8),
+                _Choices(
+                  options: [for (final v in VoiceFx.voices) (v, _voiceIcons[v]!, l.t('voice_$v'))],
+                  selected: VoiceFx.voice,
+                  onSelected: (v) {
+                    setSheet(() => VoiceFx.voice = v);
+                    s.applyVoice();
+                  },
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    ).then((_) {
+      if (mounted) setState(() {}); // the button lights up while a voice is on
     });
   }
 
@@ -366,6 +410,12 @@ class _CallPageState extends State<CallPage> with WidgetsBindingObserver {
                                 onTap: s.toggleScreenShare,
                               ),
                             ],
+                            if (VoiceFx.supported)
+                              _RoundButton(
+                                icon: Icons.record_voice_over,
+                                active: VoiceFx.voice != 'normal',
+                                onTap: _voices,
+                              ),
                             if (s.canInvite) _RoundButton(icon: Icons.person_add_alt_1, onTap: _addPeople),
                             _RoundButton(icon: Icons.call_end, color: Colors.red, onTap: s.hangup),
                           ],
@@ -473,6 +523,80 @@ class _ParticipantGrid extends StatelessWidget {
           ),
         );
       },
+    );
+  }
+}
+
+const _filterIcons = {
+  'none': '🚫',
+  'cartoon': '👶',
+  'pixel': '🟫',
+  'alien': '👽',
+  'squash': '🥴',
+  'long': '😮',
+  'bulge': '🎈',
+  'tiny': '🐜',
+};
+
+const _voiceIcons = {
+  'normal': '🙂',
+  'deep': '🐻',
+  'high': '🐭',
+  'alien': '👽',
+  'robot': '🤖',
+  'echo': '🏔️',
+};
+
+/// A row of round picks with a word under each; one is picked at a time.
+class _Choices extends StatelessWidget {
+  const _Choices({required this.options, required this.selected, required this.onSelected});
+
+  /// (value, emoji, label)
+  final List<(String, String, String)> options;
+  final String selected;
+  final ValueChanged<String> onSelected;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return SizedBox(
+      height: 84,
+      child: ListView(
+        scrollDirection: Axis.horizontal,
+        children: [
+          for (final (value, emoji, label) in options)
+            Padding(
+              padding: const EdgeInsetsDirectional.only(end: 10),
+              child: InkWell(
+                borderRadius: BorderRadius.circular(12),
+                onTap: () => onSelected(value),
+                child: SizedBox(
+                  width: 64,
+                  child: Column(
+                    children: [
+                      Container(
+                        width: 52,
+                        height: 52,
+                        alignment: Alignment.center,
+                        decoration: BoxDecoration(
+                          shape: BoxShape.circle,
+                          color: scheme.surfaceContainerHighest,
+                          border: Border.all(
+                            color: value == selected ? scheme.primary : Colors.transparent,
+                            width: 3,
+                          ),
+                        ),
+                        child: Text(emoji, style: const TextStyle(fontSize: 24)),
+                      ),
+                      const SizedBox(height: 4),
+                      Text(label, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 12)),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+        ],
+      ),
     );
   }
 }

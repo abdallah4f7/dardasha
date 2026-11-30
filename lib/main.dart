@@ -14,10 +14,11 @@ import 'pages/auth_page.dart';
 import 'pages/banned_page.dart';
 import 'pages/complete_profile_page.dart';
 import 'pages/home_page.dart';
+import 'services/accounts.dart';
 import 'services/api.dart';
 import 'services/calls.dart';
-import 'services/moderation.dart';
 import 'services/push.dart';
+import 'services/settings.dart';
 
 final navigatorKey = GlobalKey<NavigatorState>();
 
@@ -28,8 +29,9 @@ Future<void> main() async {
   // Right-click opens our message menu, not the browser's.
   if (kIsWeb) await BrowserContextMenu.disableContextMenu();
   await Supabase.initialize(url: supabaseUrl, publishableKey: supabasePublishableKey);
+  await Settings.load();
+  Accounts.start();
   CallService.instance.navigatorKey = navigatorKey;
-  Moderation.navigatorKey = navigatorKey;
   await Push.init(navigatorKey);
   runApp(const ChatApp());
 }
@@ -59,20 +61,25 @@ class ChatApp extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return MaterialApp(
-      navigatorKey: navigatorKey,
-      debugShowCheckedModeBanner: false,
-      onGenerateTitle: (c) => L.of(c).t('appName'),
-      theme: _theme(Brightness.light),
-      darkTheme: _theme(Brightness.dark),
-      localizationsDelegates: const [
-        GlobalMaterialLocalizations.delegate,
-        GlobalWidgetsLocalizations.delegate,
-        GlobalCupertinoLocalizations.delegate,
-      ],
-      supportedLocales: const [Locale('ar'), Locale('en')],
-      localeResolutionCallback: (locale, _) => locale?.languageCode == 'ar' ? const Locale('ar') : const Locale('en'),
-      home: const AuthGate(),
+    return ListenableBuilder(
+      listenable: Listenable.merge([Settings.theme, Settings.language]),
+      builder: (_, _) => MaterialApp(
+        navigatorKey: navigatorKey,
+        debugShowCheckedModeBanner: false,
+        onGenerateTitle: (c) => L.of(c).t('appName'),
+        theme: _theme(Brightness.light),
+        darkTheme: _theme(Brightness.dark),
+        themeMode: Settings.theme.value,
+        localizationsDelegates: const [
+          GlobalMaterialLocalizations.delegate,
+          GlobalWidgetsLocalizations.delegate,
+          GlobalCupertinoLocalizations.delegate,
+        ],
+        supportedLocales: const [Locale('ar'), Locale('en')],
+        locale: Settings.language.value == null ? null : Locale(Settings.language.value!),
+        localeResolutionCallback: (locale, _) => locale?.languageCode == 'ar' ? const Locale('ar') : const Locale('en'),
+        home: const AuthGate(),
+      ),
     );
   }
 }
@@ -104,7 +111,11 @@ class _AuthGateState extends State<AuthGate> {
     _evaluate();
     _sub = db.auth.onAuthStateChange.listen((e) {
       final id = e.session?.user.id;
-      if (id != _userId) _evaluate();
+      if (id != _userId) {
+        // Another account: whatever was open belonged to the one before.
+        navigatorKey.currentState?.popUntil((r) => r.isFirst);
+        _evaluate();
+      }
     });
   }
 
@@ -191,7 +202,7 @@ class _AuthGateState extends State<AuthGate> {
       case _Stage.setupProfile:
         return CompleteProfilePage(onDone: _evaluate);
       case _Stage.home:
-        return const HomePage();
+        return HomePage(key: ValueKey(_userId));
       case _Stage.banned:
         return BannedPage(ban: _ban!, onRetry: _evaluate);
     }

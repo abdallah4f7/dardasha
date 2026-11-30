@@ -785,8 +785,17 @@ class _VoiceContent extends StatefulWidget {
   State<_VoiceContent> createState() => _VoiceContentState();
 }
 
+/// Each tap on the speed button moves to the next of these, then back to the start.
+const _speeds = [1.0, 1.5, 1.75, 2.0, 3.0];
+
 class _VoiceContentState extends State<_VoiceContent> {
   AudioPlayer? _player;
+  double _speed = 1;
+
+  void _faster() {
+    setState(() => _speed = _speeds[(_speeds.indexOf(_speed) + 1) % _speeds.length]);
+    _player?.setSpeed(_speed);
+  }
 
   Duration get _total => Duration(milliseconds: (widget.message.meta['ms'] as num?)?.toInt() ?? 0);
 
@@ -801,6 +810,7 @@ class _VoiceContentState extends State<_VoiceContent> {
     if (p == null) {
       p = _player = AudioPlayer();
       await p.setUrl(widget.message.mediaUrl!);
+      await p.setSpeed(_speed);
       p.playerStateStream.listen((s) {
         if (s.processingState == ProcessingState.completed) {
           p!.pause();
@@ -849,9 +859,29 @@ class _VoiceContentState extends State<_VoiceContent> {
                       child: Slider(value: v, onChanged: p == null ? null : (x) => p.seek(total * x)),
                     ),
                     const SizedBox(height: 4),
-                    Text(
-                      formatDuration(pos > Duration.zero ? pos : total),
-                      style: TextStyle(color: c.withValues(alpha: .8), fontSize: 12),
+                    Row(
+                      children: [
+                        Text(
+                          formatDuration(pos > Duration.zero ? pos : total),
+                          style: TextStyle(color: c.withValues(alpha: .8), fontSize: 12),
+                        ),
+                        const Spacer(),
+                        InkWell(
+                          borderRadius: BorderRadius.circular(10),
+                          onTap: _faster,
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                            decoration: BoxDecoration(
+                              color: c.withValues(alpha: .15),
+                              borderRadius: BorderRadius.circular(10),
+                            ),
+                            child: Text(
+                              '${'$_speed'.replaceAll(RegExp(r'\.0$'), '')}×',
+                              style: TextStyle(color: c, fontSize: 12, fontWeight: FontWeight.w600),
+                            ),
+                          ),
+                        ),
+                      ],
                     ),
                   ],
                 );
