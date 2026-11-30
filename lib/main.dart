@@ -66,6 +66,7 @@ class ChatApp extends StatelessWidget {
       builder: (_, _) => MaterialApp(
         navigatorKey: navigatorKey,
         debugShowCheckedModeBanner: false,
+        scrollBehavior: const _Scroll(),
         onGenerateTitle: (c) => L.of(c).t('appName'),
         theme: _theme(Brightness.light),
         darkTheme: _theme(Brightness.dark),
@@ -80,6 +81,32 @@ class ChatApp extends StatelessWidget {
         localeResolutionCallback: (locale, _) => locale?.languageCode == 'ar' ? const Locale('ar') : const Locale('en'),
         home: const AuthGate(),
       ),
+    );
+  }
+}
+
+/// On a computer every list gets a bar on the right that stays in sight and
+/// can be dragged with the mouse, in Arabic too.
+class _Scroll extends MaterialScrollBehavior {
+  const _Scroll();
+
+  static bool get _computer =>
+      kIsWeb &&
+      const {TargetPlatform.windows, TargetPlatform.macOS, TargetPlatform.linux}.contains(defaultTargetPlatform);
+
+  @override
+  Widget buildScrollbar(BuildContext context, Widget child, ScrollableDetails details) {
+    if (!_computer || axisDirectionToAxis(details.direction) != Axis.vertical) {
+      return super.buildScrollbar(context, child, details);
+    }
+    return Scrollbar(
+      controller: details.controller,
+      thumbVisibility: true,
+      interactive: true,
+      thickness: 10,
+      radius: const Radius.circular(8),
+      scrollbarOrientation: ScrollbarOrientation.right,
+      child: child,
     );
   }
 }
