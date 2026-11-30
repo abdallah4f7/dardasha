@@ -4,7 +4,9 @@ import '../l10n.dart';
 import '../models.dart';
 import '../services/api.dart';
 import '../services/calls.dart';
+import '../services/presence.dart';
 import '../widgets/avatar.dart';
+import '../widgets/block.dart';
 import '../widgets/common.dart';
 import 'chat_page.dart';
 import 'media_viewer.dart';
@@ -67,7 +69,8 @@ class _UserPageState extends State<UserPage> {
       if (!mounted) return;
       Navigator.of(context).pushReplacement(
         MaterialPageRoute(
-          builder: (_) => ChatPage(conversationId: id, isGroup: false, title: u.displayName, avatarUrl: u.avatarUrl, peer: u),
+          builder: (_) =>
+              ChatPage(conversationId: id, isGroup: false, title: u.displayName, avatarUrl: u.avatarUrl, peer: u),
         ),
       );
     } catch (e) {
@@ -126,7 +129,9 @@ class _UserPageState extends State<UserPage> {
               onTap: u.avatarUrl == null
                   ? null
                   : () => Navigator.of(context).push(
-                      MaterialPageRoute(builder: (_) => ImageViewerPage(url: u.avatarUrl!, tag: heroTag)),
+                      MaterialPageRoute(
+                        builder: (_) => ImageViewerPage(url: u.avatarUrl!, tag: heroTag),
+                      ),
                     ),
               child: Hero(
                 tag: heroTag,
@@ -161,6 +166,21 @@ class _UserPageState extends State<UserPage> {
             ),
             const SizedBox(height: 24),
             Center(child: _friendButton(l)),
+            const SizedBox(height: 32),
+            Center(
+              child: ValueListenableBuilder(
+                valueListenable: Peers.changed,
+                builder: (context, _, _) {
+                  final blocked = Peers.blocked.contains(u.id);
+                  return TextButton.icon(
+                    style: TextButton.styleFrom(foregroundColor: blocked ? null : scheme.error),
+                    onPressed: () => toggleBlock(context, u),
+                    icon: Icon(blocked ? Icons.lock_open : Icons.block),
+                    label: Text(l.t(blocked ? 'unblock' : 'block')),
+                  );
+                },
+              ),
+            ),
           ],
         ],
       ),
@@ -184,10 +204,7 @@ class _Action extends StatelessWidget {
       child: Container(
         width: 96,
         padding: const EdgeInsets.symmetric(vertical: 14),
-        decoration: BoxDecoration(
-          color: scheme.surfaceContainerHigh,
-          borderRadius: BorderRadius.circular(16),
-        ),
+        decoration: BoxDecoration(color: scheme.surfaceContainerHigh, borderRadius: BorderRadius.circular(16)),
         child: Column(
           children: [
             Icon(icon, color: scheme.primary),

@@ -22,9 +22,7 @@ const _callNotificationId = 7;
 const _flagInsistent = 4; // Android Notification.FLAG_INSISTENT: keep ringing
 
 // Android fixes a channel's sound when it is created, so Dardasha's own tones got
-// new channel ids. Message channels come from Tone.channel.
-const _callsChannel = 'calls_v2';
-const _ringSound = RawResourceAndroidNotificationSound('dardasha_ring');
+// new channel ids. Channels come from Tone.channel and Ring.channel.
 
 /// Runs in its own isolate when a push arrives while the app is closed or in the background.
 /// Message pushes are shown by Android itself; calls are data-only so they can ring.
@@ -32,6 +30,7 @@ const _ringSound = RawResourceAndroidNotificationSound('dardasha_ring');
 Future<void> _onBackgroundPush(RemoteMessage m) async {
   switch (m.data['type']) {
     case 'call':
+      await Settings.load(fresh: true); // the ringtone may have changed since this isolate started
       await Push._initLocal();
       await Push._showCall(m.data);
     case 'call_end':
@@ -88,6 +87,21 @@ class Push {
       t.raw != null ? RawResourceAndroidNotificationSound(t.raw) : UriAndroidNotificationSound(t.uri!);
 
   static String _channelName(Tone t) {
+    if (t is Ring) {
+      const rings = {
+        'line': ('خط هاتف', 'Phone line'),
+        'digital': ('رقمي', 'Digital'),
+        'knock': ('طرق باب', 'Knocking'),
+        'pulse': ('نبضات', 'Pulses'),
+        'classic': ('تلفون قديم', 'Old phone'),
+        'marimba': ('ماريمبا', 'Marimba'),
+        'soft': ('هادئة', 'Soft'),
+      };
+      final calls = _isAr ? 'المكالمات' : 'Calls';
+      if (t.id == 'dardasha') return calls;
+      final name = t.id != null ? (_isAr ? rings[t.id]!.$1 : rings[t.id]!.$2) : t.title ?? '';
+      return '$calls · $name';
+    }
     const names = {
       'pop': ('نقرة', 'Pop'),
       'bell': ('جرس', 'Bell'),
@@ -105,7 +119,15 @@ class Push {
     await _local
         .resolvePlatformSpecificImplementation<AndroidFlutterLocalNotificationsPlugin>()
         ?.createNotificationChannel(
-          AndroidNotificationChannel(t.channel, _channelName(t), importance: Importance.high, sound: _sound(t)),
+          t is Ring
+              ? AndroidNotificationChannel(
+                  t.channel,
+                  _channelName(t),
+                  importance: Importance.max,
+                  sound: _sound(t),
+                  audioAttributesUsage: AudioAttributesUsage.notificationRingtone,
+                )
+              : AndroidNotificationChannel(t.channel, _channelName(t), importance: Importance.high, sound: _sound(t)),
         );
   }
 
@@ -132,18 +154,9 @@ class Push {
     for (final old in const ['messages', 'calls']) {
       await android?.deleteNotificationChannel(channelId: old);
     }
-    for (final t in {...Tone.builtIn, Settings.tone, ...Settings.people.values}) {
+    for (final t in {...Tone.builtIn, Settings.tone, ...Settings.people.values, Ring.dardasha, Settings.ring}) {
       await ensureChannel(t);
     }
-    await android?.createNotificationChannel(
-      AndroidNotificationChannel(
-        _callsChannel,
-        _isAr ? 'المكالمات' : 'Calls',
-        importance: Importance.max,
-        sound: _ringSound,
-        audioAttributesUsage: AudioAttributesUsage.notificationRingtone,
-      ),
-    );
   }
 
   /// After sign-in: ask for permission and save this device's token.
@@ -181,16 +194,19 @@ class Push {
     try {
       final token = await FirebaseMessaging.instance.getToken();
       if (token == null) return;
-      for (final t in {Settings.tone, ...Settings.people.values}) {
+      for (final t in {Settings.tone, ...Settings.people.values, Settings.ring}) {
         await ensureChannel(t);
       }
-      await db.from('push_tokens').update({
-        'lang': _isAr ? 'ar' : 'en',
-        'messages_on': Settings.messages,
-        'calls_on': Settings.calls,
-        'channel': Settings.tone.channel,
-        'people': {for (final e in Settings.people.entries) e.key: e.value.channel},
-      }).eq('token', token);
+      await db
+          .from('push_tokens')
+          .update({
+            'lang': _isAr ? 'ar' : 'en',
+            'messages_on': Settings.messages,
+            'calls_on': Settings.calls,
+            'channel': Settings.tone.channel,
+            'people': {for (final e in Settings.people.entries) e.key: e.value.channel},
+          })
+          .eq('token', token);
     } catch (_) {}
   }
 
@@ -242,6 +258,8 @@ class Push {
     final body = _isAr
         ? (video ? 'مكالمة فيديو واردة' : 'مكالمة صوتية واردة')
         : (video ? 'Incoming video call' : 'Incoming voice call');
+    final ring = Settings.ring;
+    await ensureChannel(ring);
     await _local.show(
       id: _callNotificationId,
       title: d['from_name'] as String?,
@@ -249,10 +267,10 @@ class Push {
       payload: jsonEncode({'type': 'call', 'call_id': d['call_id'], 'from': d['caller'], 'to': d['callee']}),
       notificationDetails: NotificationDetails(
         android: AndroidNotificationDetails(
-          _callsChannel,
-          _isAr ? 'المكالمات' : 'Calls',
+          ring.channel,
+          _channelName(ring),
           importance: Importance.max,
-          sound: _ringSound,
+          sound: _sound(ring),
           priority: Priority.max,
           category: AndroidNotificationCategory.call,
           fullScreenIntent: !inUse,

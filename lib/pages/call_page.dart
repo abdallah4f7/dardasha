@@ -12,6 +12,7 @@ import '../services/api.dart';
 import '../services/calls.dart';
 import '../services/camera_fx.dart';
 import '../services/push.dart';
+import '../services/settings.dart';
 import '../services/voice_fx.dart';
 import '../widgets/avatar.dart';
 import '../widgets/common.dart';
@@ -74,7 +75,7 @@ class _CallPageState extends State<CallPage> with WidgetsBindingObserver {
     Navigator.of(context).pop();
   }
 
-  /// Dardasha's ring for an incoming call, the plain ringback tone while calling out.
+  /// The chosen ringtone for an incoming call, the plain ringback tone while calling out.
   Future<void> _ring() async {
     if (s.state != CallState.ringing) return;
     if (!s.outgoing) {
@@ -84,7 +85,16 @@ class _CallPageState extends State<CallPage> with WidgetsBindingObserver {
     try {
       if (!_toneLoaded) {
         _toneLoaded = true;
-        await _tone.setAsset(s.outgoing ? 'assets/sounds/ringback.wav' : 'assets/sounds/ring.wav');
+        final ring = Settings.ring;
+        if (s.outgoing) {
+          await _tone.setAsset('assets/sounds/ringback.wav');
+        } else {
+          try {
+            ring.asset != null ? await _tone.setAsset(ring.asset!) : await _tone.setUrl(ring.uri!);
+          } catch (_) {
+            await _tone.setAsset(Ring.dardasha.asset!); // the phone's ringtone may be gone
+          }
+        }
         await _tone.setLoopMode(LoopMode.one);
       }
       if (s.state == CallState.ringing) await _tone.play();
@@ -341,10 +351,7 @@ class _CallPageState extends State<CallPage> with WidgetsBindingObserver {
                     Text(_status(l), style: const TextStyle(color: Colors.white70, fontSize: 16)),
                     if (s.sharingScreen) ...[
                       const SizedBox(height: 12),
-                      Chip(
-                        avatar: const Icon(Icons.screen_share, size: 18),
-                        label: Text(l.t('sharingScreen')),
-                      ),
+                      Chip(avatar: const Icon(Icons.screen_share, size: 18), label: Text(l.t('sharingScreen'))),
                     ],
                     if (grid)
                       Expanded(
@@ -502,10 +509,7 @@ class _ParticipantGrid extends StatelessWidget {
                           end: 8,
                           bottom: 8,
                           child: Text(
-                            [
-                              p.profile.displayName,
-                              if (p.state == PeerState.ringing) l.t('ringing'),
-                            ].join(' · '),
+                            [p.profile.displayName, if (p.state == PeerState.ringing) l.t('ringing')].join(' · '),
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                             style: const TextStyle(
@@ -538,14 +542,7 @@ const _filterIcons = {
   'tiny': '🐜',
 };
 
-const _voiceIcons = {
-  'normal': '🙂',
-  'deep': '🐻',
-  'high': '🐭',
-  'alien': '👽',
-  'robot': '🤖',
-  'echo': '🏔️',
-};
+const _voiceIcons = {'normal': '🙂', 'deep': '🐻', 'high': '🐭', 'alien': '👽', 'robot': '🤖', 'echo': '🏔️'};
 
 /// A row of round picks with a word under each; one is picked at a time.
 class _Choices extends StatelessWidget {
@@ -581,10 +578,7 @@ class _Choices extends StatelessWidget {
                         decoration: BoxDecoration(
                           shape: BoxShape.circle,
                           color: scheme.surfaceContainerHighest,
-                          border: Border.all(
-                            color: value == selected ? scheme.primary : Colors.transparent,
-                            width: 3,
-                          ),
+                          border: Border.all(color: value == selected ? scheme.primary : Colors.transparent, width: 3),
                         ),
                         child: Text(emoji, style: const TextStyle(fontSize: 24)),
                       ),

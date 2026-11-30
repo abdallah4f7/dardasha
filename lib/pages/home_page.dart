@@ -6,6 +6,7 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 import '../l10n.dart';
 import '../models.dart';
 import '../services/api.dart';
+import '../services/presence.dart';
 import '../services/updater.dart';
 import '../widgets/avatar.dart';
 import '../widgets/common.dart';
@@ -33,6 +34,9 @@ class _HomePageState extends State<HomePage> {
   int _myStatuses = 0;
   List<StatusGroup> _statuses = [];
   Set<String> _seenStatuses = {};
+
+  /// People in my one-to-one chats who are online now.
+  Set<String> _online = {};
   RealtimeChannel? _channel;
   Timer? _debounce;
   Timer? _statusTimer;
@@ -42,7 +46,10 @@ class _HomePageState extends State<HomePage> {
     super.initState();
     _load();
     // Other people's statuses reach no table this page can listen to.
-    _statusTimer = Timer.periodic(const Duration(minutes: 1), (_) => _loadStatuses());
+    _statusTimer = Timer.periodic(const Duration(minutes: 1), (_) {
+      _loadStatuses();
+      _loadOnline();
+    });
     WidgetsBinding.instance.addPostFrameCallback((_) {
       Updater.check(context);
       _showModerationNotice();
@@ -102,10 +109,24 @@ class _HomePageState extends State<HomePage> {
         _requests = requests;
         _openReports = openReports;
       });
+      // Whatever made the list change may be a new message: it reached this phone.
+      Peers.markDelivered();
+      _loadOnline();
       await _loadStatuses();
     } catch (e) {
       if (mounted) showError(context, e);
     }
+  }
+
+  Future<void> _loadOnline() async {
+    final seen = await Peers.of(_peers.values.map((p) => p.id));
+    if (!mounted) return;
+    setState(
+      () => _online = {
+        for (final e in seen.entries)
+          if (e.value.online) e.key,
+      },
+    );
   }
 
   /// Quiet on failure: the chats are what matter, and it tries again soon.
@@ -151,7 +172,9 @@ class _HomePageState extends State<HomePage> {
 
   Future<void> _openStatus(int index) async {
     await Navigator.of(context).push(
-      MaterialPageRoute(builder: (_) => StatusViewerPage(groups: _statuses, start: index, seen: {..._seenStatuses})),
+      MaterialPageRoute(
+        builder: (_) => StatusViewerPage(groups: _statuses, start: index, seen: {..._seenStatuses}),
+      ),
     );
     _loadStatuses();
   }
@@ -280,11 +303,14 @@ class _HomePageState extends State<HomePage> {
                         final title = c.isGroup ? (c.name ?? '') : (peer?.displayName ?? '…');
                         return ListTile(
                           contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
-                          leading: Avatar(
-                            name: title,
-                            url: c.isGroup ? c.avatarUrl : peer?.avatarUrl,
-                            radius: 26,
-                            group: c.isGroup && c.avatarUrl == null,
+                          leading: OnlineDot(
+                            online: !c.isGroup && _online.contains(peer?.id),
+                            child: Avatar(
+                              name: title,
+                              url: c.isGroup ? c.avatarUrl : peer?.avatarUrl,
+                              radius: 26,
+                              group: c.isGroup && c.avatarUrl == null,
+                            ),
                           ),
                           title: Text(
                             title,

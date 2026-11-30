@@ -1,4 +1,5 @@
 import 'package:chat/pages/settings_page.dart';
+import 'package:chat/services/presence.dart';
 import 'package:chat/services/settings.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
@@ -16,6 +17,36 @@ void main() {
     expect(Tone.builtIn.map((t) => t.channel).toSet(), hasLength(5));
   });
 
+  test('ringtones have their own channels, apart from message sounds', () {
+    expect(Ring.dardasha.channel, 'calls_v2');
+    expect(Ring.dardasha.raw, 'dardasha_ring');
+    expect(const Ring('knock').channel, 'call_knock');
+    expect(const Ring.phone('content://x/1', 'Old').channel, startsWith('call_phone_'));
+    expect(Ring.dardasha, isNot(Tone.dardasha));
+    expect({...Tone.builtIn, ...Ring.builtIn}, hasLength(13));
+    for (final r in [...Ring.builtIn, const Ring.phone('content://x/1', 'Mine')]) {
+      expect(Ring.fromMap(r.toMap()), r);
+    }
+  });
+
+  test('ticks: sent, then on their phone, then read by everyone', () {
+    final at = DateTime.utc(2026, 11, 30, 12);
+    final before = at.subtract(const Duration(minutes: 1));
+    final after = at.add(const Duration(minutes: 1));
+    expect(Peers.receipt(at, []), Receipt.sent);
+    expect(Peers.receipt(at, [(delivered: before, read: before)]), Receipt.sent);
+    expect(Peers.receipt(at, [(delivered: after, read: before)]), Receipt.delivered);
+    expect(Peers.receipt(at, [(delivered: after, read: after)]), Receipt.read);
+    expect(Peers.receipt(at, [(delivered: at, read: at)]), Receipt.read);
+    // A group: read only once all have read it.
+    expect(Peers.receipt(at, [(delivered: after, read: after), (delivered: after, read: null)]), Receipt.delivered);
+    expect(Peers.receipt(at, [(delivered: after, read: after), (delivered: null, read: null)]), Receipt.sent);
+    // Hiding my own read ticks hides everyone's from me too.
+    Peers.hideRead = true;
+    expect(Peers.receipt(at, [(delivered: after, read: after)]), Receipt.delivered);
+    Peers.hideRead = false;
+  });
+
   test('a sound survives being saved', () {
     for (final t in [...Tone.builtIn, const Tone.phone('content://x/1', 'Mine')]) {
       expect(Tone.fromMap(t.toMap()), t);
@@ -30,6 +61,7 @@ void main() {
     expect(Settings.toneFor('someone'), Tone.dardasha);
     Settings.messages = false;
     Settings.tone = const Tone('pop');
+    Settings.ring = const Ring('digital');
     Settings.people = {'u1': const Tone.phone('content://x/2', 'Beep')};
     await Settings.saveNotifications();
     await Settings.setTheme(ThemeMode.dark);
@@ -39,6 +71,7 @@ void main() {
     await Settings.load();
     expect(Settings.messages, isFalse);
     expect(Settings.tone, const Tone('pop'));
+    expect(Settings.ring, const Ring('digital'));
     expect(Settings.toneFor('u1').title, 'Beep');
     expect(Settings.toneFor('u2'), const Tone('pop'));
     expect(Settings.theme.value, ThemeMode.dark);
@@ -68,6 +101,9 @@ void main() {
     await tester.tap(find.text('داكن'));
     await tester.pumpAndSettle();
     expect(Settings.theme.value, ThemeMode.dark);
+    expect(find.text('نغمة الاتصال'), findsOneWidget);
+    expect(find.text('علامات القراءة'), findsOneWidget);
+    await tester.scrollUntilVisible(find.text('حذف الحساب'), 200);
     expect(find.text('حذف الحساب'), findsOneWidget);
   });
 }

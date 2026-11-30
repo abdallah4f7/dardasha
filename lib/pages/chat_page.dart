@@ -17,9 +17,13 @@ import '../l10n.dart';
 import '../models.dart';
 import '../services/api.dart';
 import '../services/calls.dart';
+import '../services/emojis.dart';
+import '../services/presence.dart';
 import '../services/push.dart';
 import '../widgets/avatar.dart';
+import '../widgets/block.dart';
 import '../widgets/common.dart';
+import '../widgets/emoji_panel.dart';
 import '../widgets/message_bubble.dart';
 import '../widgets/sticker_panel.dart';
 import 'group_info_page.dart';
@@ -70,6 +74,36 @@ class _ChatPageState extends State<ChatPage> {
         return map;
       });
 
+  /// When each member's phone last got this chat's messages, and when they last read it.
+  late final Stream<Map<String, ({DateTime? delivered, DateTime? read})>> _marks = db
+      .from('conversation_members')
+      .stream(primaryKey: ['conversation_id', 'user_id'])
+      .eq('conversation_id', widget.conversationId)
+      .map(
+        (rows) => {
+          for (final r in rows)
+            r['user_id'] as String: (delivered: _date(r['delivered_at']), read: _date(r['read_at'])),
+        },
+      );
+
+  static DateTime? _date(Object? v) => v is String ? DateTime.parse(v) : null;
+
+  /// Newest message from someone else already marked read.
+  DateTime? _readUpTo;
+  late final AppLifecycleListener _life;
+
+  /// Who is typing here, until when.
+  final Map<String, DateTime> _typing = {};
+  RealtimeChannel? _typingChannel;
+  DateTime? _typedAt;
+  Timer? _typingTicker;
+
+  LastSeen? _seen;
+  Timer? _seenTimer;
+
+  /// In a one-to-one chat: 'me' when I blocked them, 'them' when they blocked me.
+  String? _block;
+
   Message? _replyTo;
   Message? _editing;
 
@@ -79,8 +113,11 @@ class _ChatPageState extends State<ChatPage> {
   final Map<String, Message> _edited = {};
   RealtimeChannel? _deletes;
 
-  final _text = TextEditingController();
+  final _text = EmojiTextController();
   final _focus = FocusNode();
+
+  /// The emoji panel is open in place of the keyboard.
+  bool _emojis = false;
   final _picker = ImagePicker();
   final _recorder = AudioRecorder();
   Map<String, Profile> _members = {};
@@ -127,14 +164,38 @@ class _ChatPageState extends State<ChatPage> {
           },
         )
         .subscribe();
-    _text.addListener(() => setState(() {}));
+    // The keyboard and the emoji panel take turns.
+    _focus.addListener(() {
+      if (_focus.hasFocus && _emojis) setState(() => _emojis = false);
+    });
+    _text.addListener(() {
+      setState(() {});
+      _sayTyping();
+    });
+    // Coming back to the app with the chat open reads what arrived meanwhile.
+    _life = AppLifecycleListener(onResume: () => mounted ? setState(() {}) : null);
+    if (!widget.isStatus) {
+      _typingChannel = db
+          .channel('typing:${widget.conversationId}')
+          .onBroadcast(event: 'typing', callback: _onTyping)
+          .subscribe();
+    }
     Api.members(widget.conversationId).then((list) {
       if (!mounted) return;
       setState(() {
         _members = {for (final p in list) p.id: p};
         if (!widget.isGroup) _peer ??= list.where((p) => p.id != myId).firstOrNull;
       });
+      if (!widget.isGroup && !widget.isStatus) {
+        _loadSeen();
+        _seenTimer = Timer.periodic(const Duration(seconds: 30), (_) => _loadSeen());
+      }
     });
+    if (!widget.isGroup && !widget.isStatus) {
+      Peers.blockIn(widget.conversationId).then((b) {
+        if (mounted) setState(() => _block = b);
+      });
+    }
     if (widget.isGroup) {
       Api.admins(widget.conversationId).then((owners) {
         if (mounted) setState(() => _isOwner = owners.contains(myId));
@@ -146,6 +207,10 @@ class _ChatPageState extends State<ChatPage> {
   void dispose() {
     if (Push.openConversation == widget.conversationId) Push.openConversation = null;
     if (_deletes != null) db.removeChannel(_deletes!);
+    if (_typingChannel != null) db.removeChannel(_typingChannel!);
+    _typingTicker?.cancel();
+    _seenTimer?.cancel();
+    _life.dispose();
     _recTicker?.cancel();
     _recSub?.cancel();
     _preview?.dispose();
@@ -160,7 +225,7 @@ class _ChatPageState extends State<ChatPage> {
       _replyTo = null;
       _editing = m;
     });
-    _text.text = m.content ?? '';
+    _text.encoded = m.content ?? '';
     _focus.requestFocus();
   }
 
@@ -174,6 +239,130 @@ class _ChatPageState extends State<ChatPage> {
       builder: (_) => UserPage(user: p, fromConversationId: widget.isGroup ? null : widget.conversationId),
     ),
   );
+
+  /// Tells the others I'm typing, at most every couple of seconds; [stop] when I sent it.
+  void _sayTyping({bool stop = false}) {
+    final ch = _typingChannel;
+    if (ch == null || _block != null) return;
+    if (!stop) {
+      if (_text.text.trim().isEmpty || _editing != null) return;
+      final now = DateTime.now();
+      if (_typedAt != null && now.difference(_typedAt!) < const Duration(milliseconds: 2500)) return;
+      _typedAt = now;
+    } else {
+      if (_typedAt == null) return;
+      _typedAt = null;
+    }
+    ch.sendBroadcastMessage(event: 'typing', payload: {'user': myId, 'stop': stop}).then((_) {}, onError: (_) {});
+  }
+
+  void _onTyping(Map<String, dynamic> msg) {
+    final data = msg['payload'] is Map ? Map<String, dynamic>.from(msg['payload'] as Map) : msg;
+    final user = data['user'];
+    if (user is! String || user == myId || Peers.blocked.contains(user) || !mounted) return;
+    setState(() {
+      if (data['stop'] == true) {
+        _typing.remove(user);
+      } else {
+        // A little longer than the typist's gap between signals.
+        _typing[user] = DateTime.now().add(const Duration(seconds: 4));
+      }
+    });
+    _typingTicker ??= Timer.periodic(const Duration(seconds: 1), (_) {
+      final now = DateTime.now();
+      if (!mounted) return;
+      setState(() => _typing.removeWhere((_, until) => until.isBefore(now)));
+      if (_typing.isEmpty) {
+        _typingTicker?.cancel();
+        _typingTicker = null;
+      }
+    });
+  }
+
+  Future<void> _loadSeen() async {
+    final peer = _peer;
+    if (peer == null || _block != null) return;
+    final seen = (await Peers.of([peer.id]))[peer.id];
+    if (mounted) setState(() => _seen = seen);
+  }
+
+  Future<void> _toggleBlock() async {
+    final peer = _peer;
+    if (peer == null) return;
+    if (!await toggleBlock(context, peer)) return;
+    final b = await Peers.blockIn(widget.conversationId);
+    if (!mounted) return;
+    setState(() {
+      _block = b;
+      if (b != null) _seen = null;
+    });
+    if (b == null) _loadSeen();
+  }
+
+  /// Under the name: who is typing, else the members of a group, else online / last seen.
+  Widget? _subtitle(L l) {
+    final style = Theme.of(context).textTheme.bodySmall;
+    if (_typing.isNotEmpty) {
+      final text = widget.isGroup
+          ? l
+                .t('isTyping')
+                .replaceAll(
+                  '{name}',
+                  _typing.keys.map((u) => _members[u]?.displayName ?? '').where((n) => n.isNotEmpty).join('، '),
+                )
+          : l.t('typing');
+      return Text(
+        text,
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+        style: style?.copyWith(color: Theme.of(context).colorScheme.primary),
+      );
+    }
+    if (widget.isGroup) {
+      if (_members.isEmpty) return null;
+      return Text(
+        _members.values.map((m) => m.id == myId ? l.t('you') : m.displayName).join('، '),
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+        style: style,
+      );
+    }
+    final seen = _seen;
+    if (seen == null || _block != null) return null;
+    if (seen.online) return Text(l.t('online'), style: style);
+    final now = DateTime.now();
+    final time = formatTime(context, seen.at);
+    final when = DateUtils.isSameDay(seen.at, now)
+        ? '${l.t('today')} $time'
+        : DateUtils.isSameDay(seen.at, now.subtract(const Duration(days: 1)))
+        ? '${l.t('yesterday')} $time'
+        : formatChatDate(context, seen.at);
+    return Text(
+      l.t('lastSeen').replaceAll('{when}', when.toLowerCase()),
+      maxLines: 1,
+      overflow: TextOverflow.ellipsis,
+      style: style,
+    );
+  }
+
+  /// Reads up to the newest message from someone else, while the app is in front.
+  void _markRead(List<Message> msgs) {
+    if (widget.isStatus) return;
+    final newest = msgs.where((m) => m.senderId != myId).firstOrNull;
+    if (newest == null || (_readUpTo != null && !newest.createdAt.isAfter(_readUpTo!))) return;
+    if (WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed) return;
+    _readUpTo = newest.createdAt;
+    Peers.markRead(widget.conversationId);
+  }
+
+  void _toggleEmojis() {
+    if (_emojis) {
+      _focus.requestFocus(); // brings the keyboard back, which closes the panel
+    } else {
+      _focus.unfocus();
+      setState(() => _emojis = true);
+    }
+  }
 
   void _delete(Message m) {
     setState(() => _deleted.add(m.id));
@@ -195,7 +384,7 @@ class _ChatPageState extends State<ChatPage> {
     final r = _replyTo;
     if (r == null) return {};
     setState(() => _replyTo = null);
-    final text = r.content ?? '';
+    final text = CustomEmojis.plain(r.content ?? '');
     return {
       'reply': {
         'id': r.id,
@@ -225,7 +414,7 @@ class _ChatPageState extends State<ChatPage> {
   }
 
   void _sendText() {
-    final t = _text.text.trim();
+    final t = _text.encoded.trim();
     if (t.isEmpty) return;
     _text.clear();
     final editing = _editing;
@@ -251,6 +440,7 @@ class _ChatPageState extends State<ChatPage> {
       });
       return;
     }
+    _sayTyping(stop: true);
     Api.sendText(widget.conversationId, t, meta: _takeReply()).catchError((Object e) {
       if (mounted) showError(context, e);
     });
@@ -478,6 +668,7 @@ class _ChatPageState extends State<ChatPage> {
   }
 
   void _call(bool video) {
+    if (_block != null) return toast(context, L.of(context).t('cantCallBlocked'));
     if (widget.isGroup) {
       if (_members.length < 2) return;
       CallService.instance.callGroup(
@@ -498,247 +689,323 @@ class _ChatPageState extends State<ChatPage> {
   Widget build(BuildContext context) {
     final l = L.of(context);
     final scheme = Theme.of(context).colorScheme;
-    return Scaffold(
-      appBar: AppBar(
-        titleSpacing: 0,
-        title: InkWell(
-          onTap: widget.isGroup
-              ? _openGroupInfo
-              : _peer == null
-              ? null
-              : () => _openProfile(_peer!),
-          child: Row(
-            children: [
-              Avatar(
-                name: _title,
-                url: _avatarUrl ?? _peer?.avatarUrl,
-                radius: 18,
-                group: widget.isGroup && _avatarUrl == null,
-              ),
-              const SizedBox(width: 10),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      _title.isEmpty ? (_peer?.displayName ?? '') : _title,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                    ),
-                    if (widget.isGroup && _members.isNotEmpty)
+    return PopScope(
+      canPop: !_emojis,
+      onPopInvokedWithResult: (popped, _) {
+        if (!popped) setState(() => _emojis = false);
+      },
+      child: Scaffold(
+        appBar: AppBar(
+          titleSpacing: 0,
+          title: InkWell(
+            onTap: widget.isGroup
+                ? _openGroupInfo
+                : _peer == null
+                ? null
+                : () => _openProfile(_peer!),
+            child: Row(
+              children: [
+                OnlineDot(
+                  online: _seen?.online == true,
+                  child: Avatar(
+                    name: _title,
+                    url: _avatarUrl ?? _peer?.avatarUrl,
+                    radius: 18,
+                    group: widget.isGroup && _avatarUrl == null,
+                  ),
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
                       Text(
-                        _members.values.map((m) => m.id == myId ? l.t('you') : m.displayName).join('، '),
+                        _title.isEmpty ? (_peer?.displayName ?? '') : _title,
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
-                        style: Theme.of(context).textTheme.bodySmall,
                       ),
-                  ],
+                      ?_subtitle(l),
+                    ],
+                  ),
                 ),
+              ],
+            ),
+          ),
+          actions: [
+            if (!widget.isStatus) ...[
+              IconButton(
+                tooltip: l.t('videoCall'),
+                icon: const Icon(Icons.videocam_outlined),
+                onPressed: () => _call(true),
+              ),
+              IconButton(
+                tooltip: l.t('voiceCall'),
+                icon: const Icon(Icons.call_outlined),
+                onPressed: () => _call(false),
               ),
             ],
-          ),
-        ),
-        actions: [
-          if (!widget.isStatus) ...[
-            IconButton(
-              tooltip: l.t('videoCall'),
-              icon: const Icon(Icons.videocam_outlined),
-              onPressed: () => _call(true),
-            ),
-            IconButton(tooltip: l.t('voiceCall'), icon: const Icon(Icons.call_outlined), onPressed: () => _call(false)),
-          ],
-          if (widget.isGroup)
-            IconButton(
-              icon: const Icon(Icons.info_outline),
-              onPressed: _openGroupInfo,
-            ),
-        ],
-      ),
-      body: Column(
-        children: [
-          if (widget.isStatus)
-            Padding(
-              padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
-              child: Text(
-                l.t('statusHint'),
-                textAlign: TextAlign.center,
-                style: Theme.of(context).textTheme.bodySmall,
-              ),
-            ),
-          Expanded(
-            child: StreamBuilder<List<Message>>(
-              stream: _messages,
-              builder: (context, snap) {
-                if (snap.hasError) return Center(child: Text('${l.t('error')}\n${snap.error}'));
-                final oldest = DateTime.now().subtract(Api.statusLife);
-                final msgs = snap.data
-                    ?.where((m) => !_deleted.contains(m.id) && (!widget.isStatus || m.createdAt.isAfter(oldest)))
-                    .map(_current)
-                    .toList();
-                if (msgs == null) return const Center(child: CircularProgressIndicator());
-                return StreamBuilder<Map<String, List<Reaction>>>(
-                  stream: _reactions,
-                  builder: (context, rsnap) {
-                    final reactions = rsnap.data ?? const {};
-                    return ListView.builder(
-                      reverse: true,
-                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-                      itemCount: msgs.length,
-                      itemBuilder: (context, i) {
-                        final m = msgs[i];
-                        final older = i + 1 < msgs.length ? msgs[i + 1] : null;
-                        final newDay = older == null || !DateUtils.isSameDay(older.createdAt, m.createdAt);
-                        final sameSender = !newDay && older.senderId == m.senderId;
-                        final mine = m.senderId == myId;
-                        final sender = _members[m.senderId];
-                        return Column(
-                          children: [
-                            if (newDay) _DateChip(date: m.createdAt),
-                            MessageBubble(
-                              key: ValueKey(m.id),
-                              message: m,
-                              mine: mine,
-                              senderName: widget.isGroup && !mine && !sameSender ? sender?.displayName : null,
-                              compact: sameSender,
-                              reactions: reactions[m.id] ?? const [],
-                              onReply: (m) => setState(() {
-                                _replyTo = m;
-                                if (_editing != null) _cancelEdit();
-                              }),
-                              onEdit: _startEdit,
-                              onDelete: _delete,
-                              canDeleteAny: _isOwner,
-                              onSenderTap: sender == null ? null : () => _openProfile(sender),
-                              onReact: (e) => _react(m, e, reactions[m.id] ?? const []),
-                            ),
-                          ],
-                        );
-                      },
-                    );
-                  },
-                );
-              },
-            ),
-          ),
-          if (_editing != null)
-            _ReplyBanner(
-              icon: Icons.edit_outlined,
-              name: l.t('editMessage'),
-              label: _editing!.content ?? '',
-              onClose: _cancelEdit,
-            )
-          else if (_replyTo != null)
-            _ReplyBanner(
-              icon: Icons.reply,
-              name: _replyTo!.senderId == myId ? l.t('you') : (_members[_replyTo!.senderId]?.displayName ?? ''),
-              label: lastMessageLabel(l, _replyTo!.type, _replyTo!.content),
-              onClose: () => setState(() => _replyTo = null),
-            ),
-          if (_uploads > 0) LinearProgressIndicator(minHeight: 2, backgroundColor: scheme.surfaceContainerHighest),
-          SafeArea(
-            top: false,
-            child: _locked
-                ? _LockedRecorder(
-                    elapsed: _recElapsed,
-                    paused: _paused,
-                    preview: _preview,
-                    onSend: _stopRecording,
-                    onPause: _togglePause,
-                    onDelete: _deleteRecording,
-                  )
-                : Padding(
-              padding: const EdgeInsets.fromLTRB(6, 6, 6, 8),
-              child: Row(
-                crossAxisAlignment: CrossAxisAlignment.end,
-                children: [
-                  if (!_recording)
-                    IconButton(
-                      tooltip: l.t('stickers'),
-                      icon: const Icon(Icons.emoji_emotions_outlined),
-                      onPressed: () => showStickerPanel(context, onPick: _sendSticker),
-                    ),
-                  Expanded(
-                    child: _recording
-                        ? _RecordingBar(elapsed: _recElapsed, cancelling: _cancelRecording)
-                        : TextField(
-                            controller: _text,
-                            focusNode: _focus,
-                            minLines: 1,
-                            maxLines: 6,
-                            textCapitalization: TextCapitalization.sentences,
-                            decoration: InputDecoration(
-                              hintText: l.t('typeMessage'),
-                              isDense: true,
-                              suffixIcon: _text.text.isEmpty
-                                  ? IconButton(icon: const Icon(Icons.attach_file), onPressed: _attach)
-                                  : null,
-                            ),
-                          ),
+            if (widget.isGroup) IconButton(icon: const Icon(Icons.info_outline), onPressed: _openGroupInfo),
+            if (!widget.isGroup && !widget.isStatus && _peer != null)
+              PopupMenuButton<String>(
+                onSelected: (v) => v == 'profile' ? _openProfile(_peer!) : _toggleBlock(),
+                itemBuilder: (_) => [
+                  PopupMenuItem(value: 'profile', child: Text(l.t('viewProfile'))),
+                  PopupMenuItem(
+                    value: 'block',
+                    child: Text(l.t(Peers.blocked.contains(_peer!.id) ? 'unblock' : 'block')),
                   ),
-                  const SizedBox(width: 6),
-                  _text.text.trim().isNotEmpty
-                      ? FloatingActionButton.small(
-                          heroTag: null,
-                          elevation: 0,
-                          onPressed: _sendText,
-                          child: Icon(_editing != null ? Icons.check_rounded : Icons.send_rounded),
-                        )
-                      : GestureDetector(
-                          onTap: () => toast(context, l.t('holdToRecord')),
-                          onLongPressStart: (_) => _startRecording(),
-                          onLongPressMoveUpdate: (d) {
-                            if (!_recording || _locked) return;
-                            // Up onto the lock: keep recording without holding.
-                            if (d.offsetFromOrigin.dy < -_lockDistance) {
-                              HapticFeedback.mediumImpact();
-                              setState(() {
-                                _locked = true;
-                                _cancelRecording = false;
-                              });
-                              return;
-                            }
-                            final cancel = d.offsetFromOrigin.dx.abs() > 90;
-                            if (cancel != _cancelRecording) setState(() => _cancelRecording = cancel);
-                          },
-                          onLongPressEnd: (_) {
-                            if (!_locked) _stopRecording();
-                          },
-                          child: Stack(
-                            clipBehavior: Clip.none,
-                            alignment: Alignment.bottomCenter,
-                            children: [
-                              if (_recording)
-                                Positioned(
-                                  bottom: 64,
-                                  child: _LockHint(color: scheme.surfaceContainerHighest, fg: scheme.onSurfaceVariant),
-                                ),
-                              AnimatedContainer(
-                                duration: const Duration(milliseconds: 150),
-                                width: _recording ? 56 : 40,
-                                height: _recording ? 56 : 40,
-                                decoration: BoxDecoration(
-                                  shape: BoxShape.circle,
-                                  color: _recording ? scheme.error : scheme.primaryContainer,
-                                ),
-                                child: Icon(
-                                  Icons.mic,
-                                  color: _recording ? scheme.onError : scheme.onPrimaryContainer,
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
                 ],
               ),
+          ],
+        ),
+        body: Column(
+          children: [
+            if (widget.isStatus)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
+                child: Text(
+                  l.t('statusHint'),
+                  textAlign: TextAlign.center,
+                  style: Theme.of(context).textTheme.bodySmall,
+                ),
+              ),
+            Expanded(
+              child: StreamBuilder<List<Message>>(
+                stream: _messages,
+                builder: (context, snap) {
+                  if (snap.hasError) return Center(child: Text('${l.t('error')}\n${snap.error}'));
+                  final oldest = DateTime.now().subtract(Api.statusLife);
+                  final msgs = snap.data
+                      ?.where((m) => !_deleted.contains(m.id) && (!widget.isStatus || m.createdAt.isAfter(oldest)))
+                      .map(_current)
+                      .toList();
+                  if (msgs == null) return const Center(child: CircularProgressIndicator());
+                  _markRead(msgs);
+                  return StreamBuilder<Map<String, List<Reaction>>>(
+                    stream: _reactions,
+                    builder: (context, rsnap) {
+                      final reactions = rsnap.data ?? const {};
+                      return StreamBuilder<Map<String, ({DateTime? delivered, DateTime? read})>>(
+                        stream: _marks,
+                        builder: (context, msnap) {
+                          final others = (msnap.data ?? const {}).entries
+                              .where((e) => e.key != myId)
+                              .map((e) => e.value)
+                              .toList();
+                          return ListView.builder(
+                            reverse: true,
+                            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                            itemCount: msgs.length,
+                            itemBuilder: (context, i) {
+                              final m = msgs[i];
+                              final older = i + 1 < msgs.length ? msgs[i + 1] : null;
+                              final newDay = older == null || !DateUtils.isSameDay(older.createdAt, m.createdAt);
+                              final sameSender = !newDay && older.senderId == m.senderId;
+                              final mine = m.senderId == myId;
+                              final sender = _members[m.senderId];
+                              return Column(
+                                children: [
+                                  if (newDay) _DateChip(date: m.createdAt),
+                                  MessageBubble(
+                                    key: ValueKey(m.id),
+                                    message: m,
+                                    mine: mine,
+                                    senderName: widget.isGroup && !mine && !sameSender ? sender?.displayName : null,
+                                    compact: sameSender,
+                                    reactions: reactions[m.id] ?? const [],
+                                    onReply: (m) => setState(() {
+                                      _replyTo = m;
+                                      if (_editing != null) _cancelEdit();
+                                    }),
+                                    onEdit: _startEdit,
+                                    onDelete: _delete,
+                                    canDeleteAny: _isOwner,
+                                    onSenderTap: sender == null ? null : () => _openProfile(sender),
+                                    onReact: (e) => _react(m, e, reactions[m.id] ?? const []),
+                                    receipt: mine && !widget.isStatus && msnap.hasData && m.type != 'call'
+                                        ? Peers.receipt(m.createdAt, others)
+                                        : null,
+                                  ),
+                                ],
+                              );
+                            },
+                          );
+                        },
+                      );
+                    },
+                  );
+                },
+              ),
             ),
-          ),
-        ],
+            if (_editing != null)
+              _ReplyBanner(
+                icon: Icons.edit_outlined,
+                name: l.t('editMessage'),
+                label: _editing!.content ?? '',
+                onClose: _cancelEdit,
+              )
+            else if (_replyTo != null)
+              _ReplyBanner(
+                icon: Icons.reply,
+                name: _replyTo!.senderId == myId ? l.t('you') : (_members[_replyTo!.senderId]?.displayName ?? ''),
+                label: lastMessageLabel(l, _replyTo!.type, _replyTo!.content),
+                onClose: () => setState(() => _replyTo = null),
+              ),
+            if (_uploads > 0) LinearProgressIndicator(minHeight: 2, backgroundColor: scheme.surfaceContainerHighest),
+            SafeArea(
+              top: false,
+              child: _block != null
+                  ? _BlockedBar(blockedByMe: _block == 'me', onUnblock: _toggleBlock)
+                  : _locked
+                  ? _LockedRecorder(
+                      elapsed: _recElapsed,
+                      paused: _paused,
+                      preview: _preview,
+                      onSend: _stopRecording,
+                      onPause: _togglePause,
+                      onDelete: _deleteRecording,
+                    )
+                  : Padding(
+                      padding: const EdgeInsets.fromLTRB(6, 6, 6, 8),
+                      child: Row(
+                        crossAxisAlignment: CrossAxisAlignment.end,
+                        children: [
+                          if (!_recording) ...[
+                            IconButton(
+                              tooltip: l.t(_emojis ? 'keyboard' : 'emoji'),
+                              icon: Icon(_emojis ? Icons.keyboard_outlined : Icons.emoji_emotions_outlined),
+                              onPressed: _toggleEmojis,
+                            ),
+                            IconButton(
+                              tooltip: l.t('stickers'),
+                              icon: const Icon(Icons.sticky_note_2_outlined),
+                              onPressed: () => showStickerPanel(context, onPick: _sendSticker),
+                            ),
+                          ],
+                          Expanded(
+                            child: _recording
+                                ? _RecordingBar(elapsed: _recElapsed, cancelling: _cancelRecording)
+                                : TextField(
+                                    controller: _text,
+                                    focusNode: _focus,
+                                    minLines: 1,
+                                    maxLines: 6,
+                                    textCapitalization: TextCapitalization.sentences,
+                                    decoration: InputDecoration(
+                                      hintText: l.t('typeMessage'),
+                                      isDense: true,
+                                      suffixIcon: _text.text.isEmpty
+                                          ? IconButton(icon: const Icon(Icons.attach_file), onPressed: _attach)
+                                          : null,
+                                    ),
+                                  ),
+                          ),
+                          const SizedBox(width: 6),
+                          _text.text.trim().isNotEmpty
+                              ? FloatingActionButton.small(
+                                  heroTag: null,
+                                  elevation: 0,
+                                  onPressed: _sendText,
+                                  child: Icon(_editing != null ? Icons.check_rounded : Icons.send_rounded),
+                                )
+                              : GestureDetector(
+                                  onTap: () => toast(context, l.t('holdToRecord')),
+                                  onLongPressStart: (_) => _startRecording(),
+                                  onLongPressMoveUpdate: (d) {
+                                    if (!_recording || _locked) return;
+                                    // Up onto the lock: keep recording without holding.
+                                    if (d.offsetFromOrigin.dy < -_lockDistance) {
+                                      HapticFeedback.mediumImpact();
+                                      setState(() {
+                                        _locked = true;
+                                        _cancelRecording = false;
+                                      });
+                                      return;
+                                    }
+                                    final cancel = d.offsetFromOrigin.dx.abs() > 90;
+                                    if (cancel != _cancelRecording) setState(() => _cancelRecording = cancel);
+                                  },
+                                  onLongPressEnd: (_) {
+                                    if (!_locked) _stopRecording();
+                                  },
+                                  child: Stack(
+                                    clipBehavior: Clip.none,
+                                    alignment: Alignment.bottomCenter,
+                                    children: [
+                                      if (_recording)
+                                        Positioned(
+                                          bottom: 64,
+                                          child: _LockHint(
+                                            color: scheme.surfaceContainerHighest,
+                                            fg: scheme.onSurfaceVariant,
+                                          ),
+                                        ),
+                                      AnimatedContainer(
+                                        duration: const Duration(milliseconds: 150),
+                                        width: _recording ? 56 : 40,
+                                        height: _recording ? 56 : 40,
+                                        decoration: BoxDecoration(
+                                          shape: BoxShape.circle,
+                                          color: _recording ? scheme.error : scheme.primaryContainer,
+                                        ),
+                                        child: Icon(
+                                          Icons.mic,
+                                          color: _recording ? scheme.onError : scheme.onPrimaryContainer,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                        ],
+                      ),
+                    ),
+            ),
+            if (_emojis && _block == null && !_recording)
+              SizedBox(
+                height: 280,
+                child: SafeArea(
+                  top: false,
+                  child: EmojiPanel(
+                    onEmoji: (e) => _text.insert(text: e),
+                    onCustom: (p) => _text.insert(path: p),
+                  ),
+                ),
+              ),
+          ],
+        ),
       ),
     );
   }
 }
 
 const _lockDistance = 80.0;
+
+/// In place of the message box in a chat where someone blocked the other.
+class _BlockedBar extends StatelessWidget {
+  const _BlockedBar({required this.blockedByMe, required this.onUnblock});
+
+  final bool blockedByMe;
+  final VoidCallback onUnblock;
+
+  @override
+  Widget build(BuildContext context) {
+    final l = L.of(context);
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 10, 16, 12),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Text(
+            l.t(blockedByMe ? 'youBlocked' : 'blockedYou'),
+            textAlign: TextAlign.center,
+            style: TextStyle(color: Theme.of(context).colorScheme.onSurfaceVariant),
+          ),
+          if (blockedByMe) TextButton(onPressed: onUnblock, child: Text(l.t('unblock'))),
+        ],
+      ),
+    );
+  }
+}
 
 /// Above the mic while it is held: slide up to here to lock the recording.
 class _LockHint extends StatelessWidget {
@@ -801,8 +1068,8 @@ class _LockedRecorder extends StatelessWidget {
                 ? StreamBuilder<PlayerState>(
                     stream: player.playerStateStream,
                     builder: (_, snap) {
-                      final playing = snap.data?.playing == true &&
-                          snap.data?.processingState != ProcessingState.completed;
+                      final playing =
+                          snap.data?.playing == true && snap.data?.processingState != ProcessingState.completed;
                       return Row(
                         children: [
                           IconButton(
@@ -894,10 +1161,7 @@ class _RecordingBar extends StatelessWidget {
         children: [
           Icon(cancelling ? Icons.delete_outline : Icons.fiber_manual_record, color: scheme.error, size: 20),
           const SizedBox(width: 8),
-          Text(
-            formatDuration(elapsed),
-            style: const TextStyle(fontFeatures: [ui.FontFeature.tabularFigures()]),
-          ),
+          Text(formatDuration(elapsed), style: const TextStyle(fontFeatures: [ui.FontFeature.tabularFigures()])),
           const Spacer(),
           Flexible(
             child: Text(

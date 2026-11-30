@@ -37,3 +37,35 @@ class Avatar extends StatelessWidget {
     );
   }
 }
+
+/// A green dot on the corner of [child] while the person is online.
+class OnlineDot extends StatelessWidget {
+  const OnlineDot({super.key, required this.online, required this.child});
+
+  final bool online;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    if (!online) return child;
+    return Stack(
+      clipBehavior: Clip.none,
+      children: [
+        child,
+        PositionedDirectional(
+          end: 0,
+          bottom: 0,
+          child: Container(
+            width: 14,
+            height: 14,
+            decoration: BoxDecoration(
+              color: const Color(0xFF2EC25A),
+              shape: BoxShape.circle,
+              border: Border.all(color: Theme.of(context).colorScheme.surface, width: 2),
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+}

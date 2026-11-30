@@ -18,9 +18,12 @@ type Push = {
   call?: boolean;
   // Who it is from, for phones that gave this person their own sound.
   from?: string;
+  // Called for each person whose phone Firebase accepted it for.
+  reached?: (userId: string) => PromiseLike<unknown>;
 };
 
 type Token = {
+  user_id: string;
   token: string;
   lang: string;
   messages_on: boolean;
@@ -72,21 +75,22 @@ async function accessToken() {
 
 // ───── Sending ─────
 
-async function sendTo(userIds: string[], push: Push) {
-  if (userIds.length === 0) return;
-  const { data } = await admin
-    .from('push_tokens')
-    .select('token, lang, messages_on, calls_on, channel, people')
-    .in('user_id', userIds);
+// Everyone's phones when userIds is null.
+async function sendTo(userIds: string[] | null, push: Push) {
+  if (userIds?.length === 0) return;
+  let q = admin.from('push_tokens').select('user_id, token, lang, messages_on, calls_on, channel, people');
+  if (userIds) q = q.in('user_id', userIds);
+  const { data } = await q;
   // Each phone chose in its settings whether it wants calls and messages at all.
   // An ended call still goes through, so a ringing phone stops.
   const rows = ((data ?? []) as Token[]).filter((r) =>
-    push.call ? push.data.type !== 'call' || r.calls_on : r.messages_on
+    push.call ? push.data.type !== 'call' || r.calls_on : push.data.type === 'app_update' || r.messages_on
   );
   if (!rows.length) return;
   const auth = await accessToken();
+  const reached = new Set<string>();
   await Promise.all(
-    rows.map(async ({ token, lang, channel, people }) => {
+    rows.map(async ({ user_id, token, lang, channel, people }) => {
       // The phone made a channel for each sound it uses; the channel decides the sound.
       const channelId = (push.from && people?.[push.from]) || channel || 'messages_v2';
       const message: Record<string, unknown> = {
@@ -102,6 +106,7 @@ async function sendTo(userIds: string[], push: Push) {
         headers: { Authorization: `Bearer ${auth}`, 'Content-Type': 'application/json' },
         body: JSON.stringify({ message }),
       });
+      if (res.ok) reached.add(user_id);
       // Uninstalled app or expired token: forget it. (A bad message is our fault, not the phone's.)
       if (!res.ok) {
         const err = await res.json().catch(() => ({}));
@@ -114,6 +119,7 @@ async function sendTo(userIds: string[], push: Push) {
       }
     }),
   );
+  if (push.reached) await Promise.all([...reached].map((id) => push.reached!(id)));
 }
 
 const labels = {
@@ -122,7 +128,8 @@ const labels = {
 };
 
 function preview(lang: Lang, type: string, content: string | null) {
-  if (type === 'text') return (content ?? '').slice(0, 200);
+  // Custom emojis travel as ⟦e:…⟧; a notification can only show text.
+  if (type === 'text') return (content ?? '').replace(/⟦e:[^⟧]+⟧/g, '🖼️').slice(0, 200);
   if (type === 'file') return `📎 ${content ?? ''}`.trim();
   if (type === 'sticker') return `${content ?? ''} ${labels[lang].sticker}`.trim();
   return labels[lang][type as 'image' | 'video' | 'voice'] ?? '';
@@ -150,7 +157,7 @@ async function shareAConversation(a: string, b: string) {
 async function onMessage(uid: string, messageId: string) {
   const { data: m } = await admin
     .from('messages')
-    .select('id, conversation_id, sender_id, type, content, conversations(is_group, name)')
+    .select('id, conversation_id, sender_id, type, content, created_at, conversations(is_group, name)')
     .eq('id', messageId)
     .eq('sender_id', uid)
     .single();
@@ -166,6 +173,14 @@ async function onMessage(uid: string, messageId: string) {
     (members ?? []).map((r) => r.user_id),
     {
       from: uid,
+      // On their phone: the sender's one tick becomes two.
+      reached: (userId) =>
+        admin
+          .from('conversation_members')
+          .update({ delivered_at: new Date().toISOString() })
+          .eq('conversation_id', m.conversation_id)
+          .eq('user_id', userId)
+          .or(`delivered_at.is.null,delivered_at.lt.${m.created_at}`),
       data: {
         type: 'message',
         sender_id: uid,
@@ -198,8 +213,17 @@ async function isBanned(id: string) {
   return !!data && (data.until === null || new Date(data.until) > new Date());
 }
 
+async function blockedBetween(a: string, b: string) {
+  const { count } = await admin
+    .from('blocks')
+    .select('*', { count: 'exact', head: true })
+    .or(`and(blocker.eq.${a},blocked.eq.${b}),and(blocker.eq.${b},blocked.eq.${a})`);
+  return (count ?? 0) > 0;
+}
+
 async function onCall(uid: string, to: string, callId: string, video: boolean) {
   if (await isBanned(uid)) return;
+  if (await blockedBetween(uid, to)) return;
   if (!(await mayCall(uid, to))) return;
   const me = await profile(uid);
   await sendTo([to], {
@@ -285,8 +309,38 @@ async function onModeration(uid: string, reportId: string) {
   });
 }
 
+// A new version is out: tells every phone, in its own language. Only the release
+// job can ask for this, with the project's service key.
+async function onAppUpdate(version: string, dry: boolean) {
+  if (!/^d+.d+.d+$/.test(version)) return new Response('Bad version', { status: 400 });
+  if (dry) return new Response('ready');
+  await sendTo(null, {
+    data: { type: 'app_update', version },
+    tag: 'app_update',
+    notification: (lang) =>
+      lang === 'ar'
+        ? { title: `👑 تحديث دردشة ${version}`, body: 'نزل تحديث جديد، افتح التطبيق وحدّث' }
+        : { title: `👑 Dardasha ${version}`, body: 'A new update is out. Open the app to update.' },
+  });
+  return new Response('ok');
+}
+
+// The gateway has already checked the token's signature; this reads who it is for.
+function role(jwt: string) {
+  try {
+    return JSON.parse(atob(jwt.split('.')[1].replace(/-/g, '+').replace(/_/g, '/'))).role as string;
+  } catch {
+    return null;
+  }
+}
+
 Deno.serve(async (req) => {
   const jwt = (req.headers.get('Authorization') ?? '').replace('Bearer ', '');
+  if (role(jwt) === 'service_role') {
+    const body = await req.json().catch(() => ({}));
+    if (body.type !== 'app_update') return new Response('Unknown type', { status: 400 });
+    return await onAppUpdate(String(body.version ?? ''), body.dry === true);
+  }
   const { data: auth } = await admin.auth.getUser(jwt);
   const uid = auth.user?.id;
   if (!uid) return new Response('Unauthorized', { status: 401 });

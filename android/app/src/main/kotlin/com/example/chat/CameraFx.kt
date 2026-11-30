@@ -28,6 +28,7 @@ import kotlin.math.floor
 import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.sin
+import kotlin.math.sqrt
 
 /**
  * Edits each camera frame before it is sent: brightness, black and white,
@@ -94,8 +95,17 @@ object CameraFx : LocalVideoTrack.ExternalVideoFrameProcessing {
         val eyeA: PointF,
         val eyeB: PointF,
         val mouth: PointF,
+        /** How open each eye is, 0 shut to 1 open. */
         val openA: Float,
         val openB: Float,
+        /** Turned toward the picture's right (positive) or left, in radians. */
+        val yaw: Float,
+        /** Looking up (positive) or down, in radians. */
+        val pitch: Float,
+        /** How far the lower lip is below the mouth's corners, in eye distances. */
+        val drop: Float,
+        /** The lowest [drop] lately: this person's closed mouth. */
+        val shut: Float,
     ) {
         val d get() = max(hypot(eyeB.x - eyeA.x, eyeB.y - eyeA.y), 4f)
         val roll get() = atan2(eyeB.y - eyeA.y, eyeB.x - eyeA.x)
@@ -105,17 +115,27 @@ object CameraFx : LocalVideoTrack.ExternalVideoFrameProcessing {
         /** How far below the eyes the mouth is, in eye distances, along the face. */
         val mouthDown get() = ((mouth.x - midX) * -sin(roll) + (mouth.y - midY) * cos(roll)) / d
 
+        /** How open the mouth is, 0 shut to 1 wide open. */
+        val jaw get() = ((drop - shut - 0.04f) / 0.3f).coerceIn(0f, 1f)
+
         /** Eases from where the face was, so a filter doesn't jitter between detections. */
         fun after(old: Seen?): Seen {
             if (old == null) return this
             fun p(a: PointF, b: PointF) = PointF(b.x + (a.x - b.x) * 0.6f, b.y + (a.y - b.y) * 0.6f)
+            fun e(a: Float, b: Float, k: Float) = b + (a - b) * k
             val eased = RectF(
-                old.box.left + (box.left - old.box.left) * 0.6f,
-                old.box.top + (box.top - old.box.top) * 0.6f,
-                old.box.right + (box.right - old.box.right) * 0.6f,
-                old.box.bottom + (box.bottom - old.box.bottom) * 0.6f,
+                e(box.left, old.box.left, 0.6f),
+                e(box.top, old.box.top, 0.6f),
+                e(box.right, old.box.right, 0.6f),
+                e(box.bottom, old.box.bottom, 0.6f),
             )
-            return Seen(eased, p(eyeA, old.eyeA), p(eyeB, old.eyeB), p(mouth, old.mouth), openA, openB)
+            return Seen(
+                eased, p(eyeA, old.eyeA), p(eyeB, old.eyeB), p(mouth, old.mouth),
+                e(openA, old.openA, 0.75f), e(openB, old.openB, 0.75f),
+                e(yaw, old.yaw, 0.6f), e(pitch, old.pitch, 0.6f), e(drop, old.drop, 0.75f),
+                // Creeps back up slowly, in case the first look caught the mouth open.
+                minOf(old.shut + 0.0008f, drop),
+            )
         }
     }
 
@@ -255,7 +275,17 @@ object CameraFx : LocalVideoTrack.ExternalVideoFrameProcessing {
         } else {
             PointF(box.centerX(), box.top + box.height() * 0.78f)
         }
-        return Seen(box, eyeA, eyeB, mouth, openA, openB)
+        // The lower lip drops below the corners as the mouth opens.
+        val d = max(hypot(eyeB.x - eyeA.x, eyeB.y - eyeA.y), 4f)
+        val roll = atan2(eyeB.y - eyeA.y, eyeB.x - eyeA.x)
+        val drop = at(FaceLandmark.MOUTH_BOTTOM)?.let {
+            ((it.x - mouth.x) * -sin(roll) + (it.y - mouth.y) * cos(roll)) / d
+        } ?: 0f
+        // ML Kit: a positive Y angle turns the face toward the picture's right, a positive X looks up.
+        val yaw = Math.toRadians(face.headEulerAngleY.toDouble()).toFloat().coerceIn(-0.8f, 0.8f)
+        val pitch = Math.toRadians(face.headEulerAngleX.toDouble()).toFloat().coerceIn(-0.5f, 0.5f)
+        fun open(p: Float) = ((p - 0.1f) / 0.5f).coerceIn(0f, 1f)
+        return Seen(box, eyeA, eyeB, mouth, open(openA), open(openB), yaw, pitch, drop, drop)
     }
 
     /**
@@ -407,18 +437,23 @@ object CameraFx : LocalVideoTrack.ExternalVideoFrameProcessing {
         val canvas = Canvas(bmp)
         val dirty = RectF()
         for (s in seen) {
+            // A turned face shows its eyes closer together than they are.
+            val unit = s.d / max(cos(s.yaw), 0.6f)
             val place = Matrix(toFrame).apply {
                 preTranslate(s.midX, s.midY)
                 preRotate(Math.toDegrees(s.roll.toDouble()).toFloat())
-                preScale(s.d, s.d)
+                preScale(unit, unit)
             }
             canvas.save()
             canvas.concat(place)
-            val mouth = s.mouthDown.coerceIn(0.8f, 1.6f)
+            val pose = Pose(
+                s.yaw, s.pitch, s.openA, s.openB, s.jaw,
+                (s.mouthDown * s.d / unit / max(cos(s.pitch), 0.7f)).coerceIn(0.9f, 1.5f),
+            )
             when (kind) {
-                "cartoon" -> Heads.cartoon(canvas, mouth, s.openA > 0.3f, s.openB > 0.3f)
-                "pixel" -> Heads.pixel(canvas)
-                "alien" -> Heads.alien(canvas, mouth)
+                "cartoon" -> Heads.cartoon(canvas, pose)
+                "pixel" -> Heads.pixel(canvas, pose)
+                "alien" -> Heads.alien(canvas, pose)
             }
             canvas.restore()
             val r = RectF(Heads.BOUNDS)
@@ -467,13 +502,88 @@ object CameraFx : LocalVideoTrack.ExternalVideoFrameProcessing {
         (((old.toInt() and 0xFF) * (255 - a) + new.coerceIn(0, 255) * a) / 255).toByte()
 }
 
+
+/** How a face is held and moving, for the drawn heads. */
+internal class Pose(
+    val yaw: Float,
+    val pitch: Float,
+    val openA: Float,
+    val openB: Float,
+    /** How open the mouth is, 0 to 1. */
+    val jaw: Float,
+    /** The mouth is this far below the eyes. */
+    val mouthY: Float,
+)
+
+/**
+ * Takes points on a head (x right, y down, z toward the camera, from the point
+ * between the eyes) to the picture, for a head turned by yaw and tilted by pitch.
+ * Flat parts of a head land on the picture as a tilt and a stretch, which is
+ * what [plane] gives the canvas.
+ */
+internal class View3(yaw: Float, pitch: Float) {
+    private val ca = cos(yaw)
+    private val sa = sin(yaw)
+    private val cb = cos(pitch)
+    private val sb = sin(pitch)
+
+    fun x(x: Float, y: Float, z: Float) = x * ca + z * sa
+    fun y(x: Float, y: Float, z: Float) = x * sa * sb + y * cb - z * ca * sb
+
+    /** Toward the camera: more is nearer. */
+    fun z(x: Float, y: Float, z: Float) = y * sb + (-x * sa + z * ca) * cb
+
+    /** From here on the canvas is the flat surface through [o] along [u] and [v]. */
+    fun plane(c: Canvas, o: FloatArray, u: FloatArray, v: FloatArray) {
+        c.concat(
+            Matrix().apply {
+                setValues(
+                    floatArrayOf(
+                        x(u[0], u[1], u[2]), x(v[0], v[1], v[2]), x(o[0], o[1], o[2]),
+                        y(u[0], u[1], u[2]), y(v[0], v[1], v[2]), y(o[0], o[1], o[2]),
+                        0f, 0f, 1f,
+                    ),
+                )
+            },
+        )
+    }
+}
+
+/** A round head: its middle [cy] below and [cz] behind the eyes, and its half-sizes. */
+internal class Ball(val cy: Float, val cz: Float, val rx: Float, val ry: Float, val rz: Float) {
+    /** How far forward the head's front is at (x, y). */
+    fun front(x: Float, y: Float) =
+        cz + rz * sqrt((1 - (x / rx) * (x / rx) - ((y - cy) / ry) * ((y - cy) / ry)).coerceAtLeast(0.02f))
+
+    /**
+     * Lays the canvas on the head's skin at (x, y), [lift] off it, so whatever is drawn
+     * there turns with the head. Returns how much that spot faces the camera.
+     */
+    fun on(c: Canvas, v: View3, x: Float, y: Float, lift: Float = 0f): Float {
+        val z = front(x, y)
+        var nx = x / (rx * rx)
+        var ny = (y - cy) / (ry * ry)
+        var nz = (z - cz) / (rz * rz)
+        val n = sqrt(nx * nx + ny * ny + nz * nz)
+        nx /= n
+        ny /= n
+        nz /= n
+        val l = max(sqrt(nx * nx + nz * nz), 0.01f)
+        val u = floatArrayOf(nz / l, 0f, -nx / l)
+        val down = floatArrayOf(-ny * nx / l, (nz * nz + nx * nx) / l, -ny * nz / l)
+        v.plane(c, floatArrayOf(x + nx * lift, y + ny * lift, z + nz * lift), u, down)
+        return v.z(nx, ny, nz)
+    }
+}
+
 /**
  * The drawn heads, in units of the distance between the eyes, from the point
- * between them, with y going down. They match web/camera_fx.js.
+ * between them, with y going down. They turn with the head, blink with the eyes
+ * and open their mouths with the mouth. They match web/camera_fx.js.
  */
-private object Heads {
+internal object Heads {
     /** Everything any head draws stays inside this. */
-    val BOUNDS = RectF(-2.6f, -3.6f, 2.6f, 6.2f)
+    val BOUNDS = RectF(-4f, -4.4f, 4f, 6.2f)
 
     private val fill = Paint(Paint.ANTI_ALIAS_FLAG)
     private val line = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -502,68 +612,137 @@ private object Heads {
         close()
     }
 
-    // The cartoon: a big bald head with big eyes and a gap-toothed grin.
+    /** Darker toward the edge, so the head looks round. */
+    private fun rim(x: Float, y: Float, r: Float, c: Int): RadialGradient {
+        val clear = c and 0x00FFFFFF
+        return RadialGradient(x, y, r, intArrayOf(clear, clear, c), floatArrayOf(0f, 0.55f, 1f), Shader.TileMode.CLAMP)
+    }
+
+    /**
+     * Covers the top of an eye with a lid as it closes; [shape] is the eye's outline,
+     * [h] its half-height.
+     */
+    private fun lid(c: Canvas, shape: Path, h: Float, open: Float, skin: Int, edge: Int) {
+        if (open > 0.95f) return
+        val y = -h + 2 * h * (1 - open)
+        c.save()
+        c.clipPath(shape)
+        c.drawRect(-2f, -2f, 2f, y, color(skin))
+        c.drawLine(-2f, y, 2f, y, stroke(edge, 0.07f))
+        c.restore()
+    }
+
+    // ───── The cartoon: a big bald head with big eyes and a gap-toothed grin ─────
+
+    private val cartoonBall = Ball(-0.05f, -1.98f, 2.05f, 2.3f, 2.05f)
     private val cartoonHead = egg(-2.3f, 2.2f, 2.05f, -0.2f)
     private val skin = RadialGradient(-0.5f, -0.9f, 3.2f, Color.rgb(250, 216, 186), Color.rgb(232, 172, 136), Shader.TileMode.CLAMP)
+    private val skinRim = rim(-0.3f, -0.5f, 2.7f, Color.argb(95, 150, 80, 50))
     private val blush = RadialGradient(0f, 0f, 0.45f, Color.argb(120, 255, 120, 120), Color.argb(0, 255, 120, 120), Shader.TileMode.CLAMP)
+    private val nose = RadialGradient(-0.07f, -0.08f, 0.26f, Color.rgb(252, 208, 178), Color.rgb(222, 150, 116), Shader.TileMode.CLAMP)
+    private val skinFlat = Color.rgb(240, 196, 162)
     private val brown = Color.rgb(92, 58, 38)
     private val dark = Color.rgb(58, 30, 22)
+    private val eyeRound = Path().apply { addCircle(0f, 0f, 0.38f, Path.Direction.CW) }
 
-    fun cartoon(c: Canvas, mouth: Float, openA: Boolean, openB: Boolean) {
-        c.drawRect(-0.55f, 1.4f, 0.55f, 6.2f, color(Color.rgb(226, 166, 128)))
-        for (side in listOf(-1f, 1f)) {
-            c.drawOval(side * 2.0f - 0.24f, -0.15f, side * 2.0f + 0.24f, 0.65f, color(Color.rgb(234, 176, 140)))
-            c.drawOval(side * 2.0f - 0.12f, 0f, side * 2.0f + 0.12f, 0.5f, color(Color.rgb(214, 148, 112)))
-        }
+    private fun ear(c: Canvas, v: View3, side: Float) {
+        val x = v.x(side * 2.0f, 0.3f, -1.9f)
+        val y = v.y(side * 2.0f, 0.3f, -1.9f)
+        c.drawOval(x - 0.24f, y - 0.4f, x + 0.24f, y + 0.4f, color(Color.rgb(234, 176, 140)))
+        c.drawOval(x - 0.12f, y - 0.25f, x + 0.12f, y + 0.25f, color(Color.rgb(214, 148, 112)))
+    }
+
+    fun cartoon(c: Canvas, p: Pose) {
+        val v = View3(p.yaw, p.pitch)
+        val b = cartoonBall
+        // The egg is drawn around the eyes; the head's middle is behind them.
+        val hx = v.x(0f, b.cy, b.cz)
+        val hy = v.y(0f, b.cy, b.cz) - b.cy
+        c.drawRect(hx * 0.7f - 0.55f, 1.4f + hy, hx * 0.7f + 0.55f, 6.2f, color(Color.rgb(226, 166, 128)))
+        // An ear turned toward the camera shows in front of the head, the other hides behind it.
+        val middle = v.z(0f, b.cy, b.cz)
+        val front = listOf(-1f, 1f).filter { v.z(it * 2.0f, 0.3f, -1.9f) > middle + 0.7f }
+        for (side in listOf(-1f, 1f)) if (side !in front) ear(c, v, side)
+        c.save()
+        c.translate(hx, hy)
         c.drawPath(cartoonHead, color(Color.BLACK, skin))
+        c.drawPath(cartoonHead, color(Color.BLACK, skinRim))
         fill.shader = null
+        c.restore()
+        for (side in front) ear(c, v, side)
+
+        // The eyes keep looking at the camera as the head turns.
+        val lookX = -sin(p.yaw) * 0.12f
+        val lookY = sin(p.pitch) * 0.1f
         for (side in listOf(-1f, 1f)) {
             c.save()
-            c.translate(side * 1.15f, 0.85f)
-            c.drawCircle(0f, 0f, 0.45f, color(Color.BLACK, blush))
+            if (b.on(c, v, side * 1.15f, 0.85f) > 0) c.drawCircle(0f, 0f, 0.45f, color(Color.BLACK, blush))
             fill.shader = null
             c.restore()
-            // Eyebrow
-            c.drawPath(
-                Path().apply {
-                    moveTo(side * 0.22f, -0.5f)
-                    quadTo(side * 0.55f, -0.72f, side * 0.88f, -0.52f)
-                },
-                stroke(brown, 0.11f),
-            )
-            val open = if (side < 0) openA else openB
-            val ex = side * 0.52f
-            if (open) {
-                c.drawCircle(ex, 0.05f, 0.38f, color(Color.WHITE))
-                c.drawCircle(ex, 0.05f, 0.38f, stroke(dark, 0.045f))
-                c.drawCircle(ex, 0.08f, 0.26f, color(Color.rgb(110, 68, 40)))
-                c.drawCircle(ex, 0.08f, 0.13f, color(Color.rgb(20, 14, 10)))
-                c.drawCircle(ex - 0.09f, -0.02f, 0.065f, color(Color.WHITE))
-                c.drawArc(ex - 0.38f, -0.33f, ex + 0.38f, 0.43f, 200f, 140f, false, stroke(dark, 0.08f))
-            } else {
-                c.drawArc(ex - 0.34f, -0.25f, ex + 0.34f, 0.3f, 20f, 140f, false, stroke(dark, 0.08f))
+
+            c.save()
+            if (b.on(c, v, side * 0.55f, -0.6f - 0.14f * p.jaw) > 0) {
+                c.drawPath(
+                    Path().apply {
+                        moveTo(-side * 0.33f, 0.1f)
+                        quadTo(0f, -0.12f, side * 0.33f, 0.08f)
+                    },
+                    stroke(brown, 0.11f),
+                )
             }
+            c.restore()
+
+            c.save()
+            val open = if (side < 0) p.openA else p.openB
+            if (b.on(c, v, side * 0.52f, 0.05f) > 0) {
+                if (open < 0.15f) {
+                    c.drawArc(-0.34f, -0.3f, 0.34f, 0.25f, 20f, 140f, false, stroke(dark, 0.08f))
+                } else {
+                    c.drawCircle(0f, 0f, 0.38f, color(Color.WHITE))
+                    c.drawCircle(lookX, 0.03f + lookY, 0.26f, color(Color.rgb(110, 68, 40)))
+                    c.drawCircle(lookX, 0.03f + lookY, 0.13f, color(Color.rgb(20, 14, 10)))
+                    c.drawCircle(lookX - 0.09f, -0.07f + lookY, 0.065f, color(Color.WHITE))
+                    lid(c, eyeRound, 0.38f, open, skinFlat, dark)
+                    c.drawCircle(0f, 0f, 0.38f, stroke(dark, 0.045f))
+                    if (open > 0.95f) c.drawArc(-0.38f, -0.38f, 0.38f, 0.38f, 200f, 140f, false, stroke(dark, 0.08f))
+                }
+            }
+            c.restore()
         }
-        // The grin: white teeth with a gap, a dark mouth under them.
+
         c.save()
-        c.translate(0f, mouth)
+        b.on(c, v, 0f, 0.62f, 0.2f)
+        c.drawOval(-0.2f, 0.02f, 0.2f, 0.26f, color(Color.argb(60, 120, 50, 30)))
+        c.drawCircle(0f, 0f, 0.21f, color(Color.BLACK, nose))
+        fill.shader = null
+        c.restore()
+
+        // The grin opens with the mouth: teeth on top, a tongue at the bottom.
+        c.save()
+        b.on(c, v, 0f, p.mouthY)
+        val j = p.jaw
+        val half = 1.05f - 0.2f * j
+        val top = 0.3f - 0.4f * j
+        val bottom = 0.85f + 1.2f * j
         val grin = Path().apply {
-            moveTo(-1.05f, 0f)
-            quadTo(0f, 0.3f, 1.05f, 0f)
-            quadTo(0f, 0.9f, -1.05f, 0f)
+            moveTo(-half, 0f)
+            quadTo(0f, top, half, 0f)
+            quadTo(0f, bottom, -half, 0f)
             close()
         }
         c.drawPath(grin, color(Color.rgb(74, 30, 30)))
         c.save()
         c.clipPath(grin)
-        c.drawRect(-1.2f, -0.2f, 1.2f, 0.34f, color(Color.WHITE))
+        if (j > 0.15f) c.drawOval(-0.55f, bottom / 2 - 0.12f - 0.3f * j, 0.55f, bottom / 2 + 0.3f, color(Color.rgb(214, 96, 104)))
+        c.drawRect(-1.2f, -0.3f, 1.2f, top / 2 + 0.2f, color(Color.WHITE))
+        c.drawLine(0f, top / 2 + 0.03f, 0f, top / 2 + 0.2f, stroke(dark, 0.05f))
         c.restore()
-        c.drawLine(0f, 0.16f, 0f, 0.34f, stroke(dark, 0.05f))
         c.drawPath(grin, stroke(dark, 0.06f))
         c.restore()
     }
 
-    // The block head: a face made of squares.
+    // ───── The block head: a cube with a face made of squares ─────
+
     private val PIXEL_ROWS = arrayOf(
         "HHHHHHHHHH",
         "HHHHHHHHHH",
@@ -579,61 +758,158 @@ private object Heads {
         "SSSMTTMSSs",
         "SSSSSSSSss",
     )
+    private val SIDE_ROWS = arrayOf(
+        "HHHHHHHHHH",
+        "HHHHHHHHHH",
+        "HHHHHHHHHH",
+        "HHHHHHHHHH",
+        "SHHHHHHHHH",
+        "SSSSHHHHHH",
+        "SSSSssHHHH",
+        "SSSSssHHHH",
+        "SSSSSSSHHH",
+        "SSSSSSSHHH",
+        "SSSSSSSSHH",
+        "SSSSSSSSSH",
+        "SSSSSSSSss",
+    )
+    private val TOP_ROWS = Array(10) { "HHHHhHHHHH" }
+    private val BOTTOM_ROWS = Array(10) { "ssssssssss" }
     private val PIXEL_COLORS = mapOf(
         'H' to Color.rgb(74, 47, 27), 'h' to Color.rgb(107, 69, 41),
         'S' to Color.rgb(233, 185, 143), 's' to Color.rgb(217, 163, 122),
         'W' to Color.WHITE, 'E' to Color.rgb(46, 125, 50), 'N' to Color.rgb(201, 142, 102),
         'C' to Color.rgb(242, 154, 154), 'M' to Color.rgb(110, 42, 42), 'T' to Color.WHITE,
+        'K' to Color.rgb(40, 12, 12),
     )
     private const val CELL = 0.32f
 
-    fun pixel(c: Canvas) {
+    /** The front, with the eyes shut and the mouth open as the person's are. */
+    private fun pixelFace(p: Pose): Array<String> {
+        val rows = PIXEL_ROWS.copyOf()
+        val eyes = rows[6].toCharArray()
+        if (p.openA < 0.3f) {
+            eyes[2] = 'H'
+            eyes[3] = 'H'
+        }
+        if (p.openB < 0.3f) {
+            eyes[6] = 'H'
+            eyes[7] = 'H'
+        }
+        rows[6] = String(eyes)
+        if (p.jaw > 0.65f) {
+            rows[10] = "SSMTTTTMSs"
+            rows[11] = "SSMKKKKMSs"
+            rows[12] = "SSSMMMMSss"
+        } else if (p.jaw > 0.25f) {
+            rows[10] = "SSMTTTTMSs"
+            rows[11] = "SSSMKKMSSs"
+        }
+        return rows
+    }
+
+    fun pixel(c: Canvas, p: Pose) {
+        val v = View3(p.yaw, p.pitch)
+        val w = 5 * CELL
+        val top = -6.5f * CELL // the eyes are row 6
+        val bottom = 6.5f * CELL
+        val depth = 10 * CELL
         fill.isAntiAlias = false
-        c.drawRect(-2 * CELL, 6.5f * CELL, 2 * CELL, 6.2f, color(Color.rgb(217, 163, 122)))
-        for ((r, row) in PIXEL_ROWS.withIndex()) {
-            for ((col, ch) in row.withIndex()) {
-                val x = (col - 5) * CELL
-                val y = (r - 6.5f) * CELL // the eyes are row 6
-                c.drawRect(x, y, x + CELL + 0.01f, y + CELL + 0.01f, color(PIXEL_COLORS.getValue(ch)))
+        val nx = v.x(0f, bottom, -depth / 2)
+        val ny = v.y(0f, bottom, -depth / 2)
+        c.drawRect(nx - 2 * CELL, ny - 0.4f, nx + 2 * CELL, 6.2f, color(PIXEL_COLORS.getValue('s')))
+        // A cube shows at most three sides: each one facing the camera, by its normal.
+        val sides = listOf(
+            Triple(floatArrayOf(-w, top, 0f), floatArrayOf(0f, 0f, -1f), floatArrayOf(-1f, 0f, 0f)) to SIDE_ROWS,
+            Triple(floatArrayOf(w, top, 0f), floatArrayOf(0f, 0f, -1f), floatArrayOf(1f, 0f, 0f)) to SIDE_ROWS,
+            Triple(floatArrayOf(-w, top, 0f), floatArrayOf(1f, 0f, 0f), floatArrayOf(0f, -1f, 0f)) to TOP_ROWS,
+            Triple(floatArrayOf(-w, bottom, 0f), floatArrayOf(1f, 0f, 0f), floatArrayOf(0f, 1f, 0f)) to BOTTOM_ROWS,
+            Triple(floatArrayOf(-w, top, 0f), floatArrayOf(1f, 0f, 0f), floatArrayOf(0f, 0f, 1f)) to pixelFace(p),
+        )
+        for ((place, rows) in sides) {
+            val (o, u, n) = place
+            val facing = v.z(n[0], n[1], n[2])
+            if (facing <= 0.02f) continue
+            // The top and bottom run back from the front; the others run down.
+            val down = if (n[1] != 0f) floatArrayOf(0f, 0f, -1f) else floatArrayOf(0f, 1f, 0f)
+            c.save()
+            v.plane(c, o, u, down)
+            for ((r, row) in rows.withIndex()) {
+                for ((col, ch) in row.withIndex()) {
+                    c.drawRect(col * CELL, r * CELL, (col + 1) * CELL + 0.01f, (r + 1) * CELL + 0.01f, color(PIXEL_COLORS.getValue(ch)))
+                }
             }
+            // Light from above and a little to the left.
+            val lit = (v.x(n[0], n[1], n[2]) * -0.35f + v.y(n[0], n[1], n[2]) * -0.55f + facing * 0.75f).coerceAtLeast(0f)
+            val shade = ((1 - (0.55f + 0.45f * lit)) * 255).toInt().coerceIn(0, 255)
+            c.drawRect(0f, 0f, rows[0].length * CELL + 0.01f, rows.size * CELL + 0.01f, color(Color.argb(shade, 0, 0, 0)))
+            c.restore()
         }
         fill.isAntiAlias = true
     }
 
-    // The alien: a green head, big black slanted eyes and two feelers.
+    // ───── The alien: a green head, big black slanted eyes and two feelers ─────
+
+    private val alienBall = Ball(-0.15f, -1.89f, 2.0f, 2.25f, 2.0f)
     private val alienHead = egg(-2.4f, 2.1f, 2.0f, -0.4f)
     private val green = RadialGradient(-0.4f, -1.2f, 3.4f, Color.rgb(170, 240, 125), Color.rgb(88, 182, 60), Shader.TileMode.CLAMP)
+    private val greenRim = rim(-0.3f, -0.7f, 2.7f, Color.argb(100, 30, 80, 20))
+    private val greenFlat = Color.rgb(120, 205, 85)
     private val greenDark = Color.rgb(46, 107, 30)
+    private val alienEye = Path().apply { addOval(-0.6f, -0.32f, 0.6f, 0.32f, Path.Direction.CW) }
 
-    fun alien(c: Canvas, mouth: Float) {
-        c.drawRect(-0.5f, 1.3f, 0.5f, 6.2f, color(Color.rgb(88, 182, 60)))
+    fun alien(c: Canvas, p: Pose) {
+        val v = View3(p.yaw, p.pitch)
+        val b = alienBall
+        val hx = v.x(0f, b.cy, b.cz)
+        val hy = v.y(0f, b.cy, b.cz) - b.cy
+        c.drawRect(hx * 0.7f - 0.5f, 1.3f + hy, hx * 0.7f + 0.5f, 6.2f, color(Color.rgb(88, 182, 60)))
         for (side in listOf(-1f, 1f)) {
-            c.drawPath(
-                Path().apply {
-                    moveTo(side * 0.55f, -2.1f)
-                    quadTo(side * 0.75f, -2.9f, side * 1.25f, -3.2f)
-                },
-                stroke(Color.rgb(78, 158, 51), 0.1f),
-            )
-            c.drawCircle(side * 1.25f, -3.2f, 0.2f, color(Color.rgb(244, 224, 77)))
+            val z = b.front(side * 0.55f, -2.0f) - 0.2f
+            val feeler = Path().apply {
+                moveTo(v.x(side * 0.55f, -2.0f, z), v.y(side * 0.55f, -2.0f, z))
+                quadTo(
+                    v.x(side * 0.75f, -2.9f, z - 0.1f), v.y(side * 0.75f, -2.9f, z - 0.1f),
+                    v.x(side * 1.25f, -3.2f, z - 0.3f), v.y(side * 1.25f, -3.2f, z - 0.3f),
+                )
+            }
+            c.drawPath(feeler, stroke(Color.rgb(78, 158, 51), 0.1f))
+            c.drawCircle(v.x(side * 1.25f, -3.2f, z - 0.3f), v.y(side * 1.25f, -3.2f, z - 0.3f), 0.2f, color(Color.rgb(244, 224, 77)))
         }
+        c.save()
+        c.translate(hx, hy)
         c.drawPath(alienHead, color(Color.BLACK, green))
+        c.drawPath(alienHead, color(Color.BLACK, greenRim))
         fill.shader = null
+        c.restore()
         for (side in listOf(-1f, 1f)) {
             c.save()
-            c.translate(side * 0.62f, 0.05f)
-            c.rotate(-side * 25f)
-            c.drawOval(-0.6f, -0.32f, 0.6f, 0.32f, color(Color.rgb(17, 17, 17)))
-            c.drawOval(-0.36f, -0.22f, -0.08f, -0.06f, color(Color.argb(200, 255, 255, 255)))
+            if (b.on(c, v, side * 0.62f, 0.05f) > 0) {
+                c.rotate(-side * 25f)
+                c.drawPath(alienEye, color(Color.rgb(17, 17, 17)))
+                c.drawOval(-0.36f, -0.22f, -0.08f, -0.06f, color(Color.argb(200, 255, 255, 255)))
+                lid(c, alienEye, 0.32f, if (side < 0) p.openA else p.openB, greenFlat, greenDark)
+            }
             c.restore()
-            c.drawCircle(side * 0.1f, 0.75f, 0.045f, color(greenDark))
+            c.save()
+            if (b.on(c, v, side * 0.1f, 0.75f) > 0) c.drawCircle(0f, 0f, 0.045f, color(greenDark))
+            c.restore()
         }
-        c.drawPath(
-            Path().apply {
-                moveTo(-0.35f, mouth)
-                quadTo(0f, mouth + 0.2f, 0.35f, mouth)
-            },
-            stroke(greenDark, 0.07f),
-        )
+        c.save()
+        b.on(c, v, 0f, p.mouthY)
+        if (p.jaw < 0.12f) {
+            c.drawPath(
+                Path().apply {
+                    moveTo(-0.35f, 0f)
+                    quadTo(0f, 0.2f, 0.35f, 0f)
+                },
+                stroke(greenDark, 0.07f),
+            )
+        } else {
+            val h = 0.06f + 0.35f * p.jaw
+            c.drawOval(-0.3f, 0.05f - h, 0.3f, 0.05f + h, color(Color.rgb(30, 40, 20)))
+            c.drawOval(-0.3f, 0.05f - h, 0.3f, 0.05f + h, stroke(greenDark, 0.06f))
+        }
+        c.restore()
     }
 }

@@ -3,6 +3,7 @@ import 'package:intl/intl.dart';
 
 import '../l10n.dart';
 import '../services/api.dart';
+import '../services/emojis.dart';
 
 void toast(BuildContext context, String text) {
   ScaffoldMessenger.of(context)
@@ -76,5 +77,5 @@ String lastMessageLabel(L l, String? type, String? text) => switch (type) {
   'sticker' => '✨ ${l.t('sticker')}',
   'call' => '📞 ${l.t('callMsg')}',
   'file' => '📎 ${text ?? l.t('file')}',
-  _ => text ?? '',
+  _ => CustomEmojis.plain(text ?? ''),
 };

@@ -32,7 +32,8 @@ class MainActivity : FlutterActivity() {
             val current = call.argument<String>("current")
             startActivityForResult(
                 Intent(RingtoneManager.ACTION_RINGTONE_PICKER).apply {
-                    putExtra(RingtoneManager.EXTRA_RINGTONE_TYPE, RingtoneManager.TYPE_NOTIFICATION)
+                    val type = if (call.argument<String>("type") == "ringtone") RingtoneManager.TYPE_RINGTONE else RingtoneManager.TYPE_NOTIFICATION
+                    putExtra(RingtoneManager.EXTRA_RINGTONE_TYPE, type)
                     putExtra(RingtoneManager.EXTRA_RINGTONE_SHOW_SILENT, false)
                     putExtra(RingtoneManager.EXTRA_RINGTONE_SHOW_DEFAULT, false)
                     if (current != null) putExtra(RingtoneManager.EXTRA_RINGTONE_EXISTING_URI, Uri.parse(current))

@@ -6,9 +6,11 @@ import '../l10n.dart';
 import '../models.dart';
 import '../services/accounts.dart';
 import '../services/api.dart';
+import '../services/presence.dart';
 import '../services/push.dart';
 import '../services/settings.dart';
 import '../widgets/avatar.dart';
+import '../widgets/block.dart';
 import '../widgets/common.dart';
 import 'auth_page.dart';
 import 'new_chat_page.dart';
@@ -59,7 +61,7 @@ class _SettingsPageState extends State<SettingsPage> {
     await Push.syncSettings();
   }
 
-  String _toneName(L l, Tone t) => t.id != null ? l.t('tone_${t.id}') : (t.title ?? '');
+  String _toneName(L l, Tone t) => t.id != null ? l.t('${t is Ring ? 'ring' : 'tone'}_${t.id}') : (t.title ?? '');
 
   Future<void> _play(Tone t) async {
     try {
@@ -69,11 +71,14 @@ class _SettingsPageState extends State<SettingsPage> {
     } catch (_) {} // a phone sound may be gone; the list still works
   }
 
-  /// Dardasha's sounds, each played when tapped, and the phone's own.
-  Future<Tone?> _pickTone(Tone current) {
+  /// Dardasha's sounds, each played when tapped, and the phone's own: message
+  /// sounds, or ringtones when [current] is a [Ring].
+  Future<T?> _pickTone<T extends Tone>(T current) {
     final l = L.of(context);
+    final ring = current is Ring;
+    final choices = (ring ? Ring.builtIn : Tone.builtIn).cast<T>();
     var picked = current;
-    return showModalBottomSheet<Tone>(
+    return showModalBottomSheet<T>(
       context: context,
       showDragHandle: true,
       builder: (c) => StatefulBuilder(
@@ -81,7 +86,7 @@ class _SettingsPageState extends State<SettingsPage> {
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
-              for (final t in Tone.builtIn)
+              for (final t in choices)
                 ListTile(
                   leading: Icon(t == picked ? Icons.radio_button_checked : Icons.radio_button_unchecked),
                   title: Text(_toneName(l, t)),
@@ -91,15 +96,22 @@ class _SettingsPageState extends State<SettingsPage> {
                     _play(t);
                   },
                 ),
-              ListTile(
-                leading: Icon(picked.uri != null ? Icons.radio_button_checked : Icons.library_music_outlined),
-                title: Text(l.t('phoneSound')),
-                subtitle: picked.uri != null ? Text(picked.title ?? '') : null,
-                onTap: () async {
-                  final r = await _sounds.invokeMapMethod<String, dynamic>('pick', {'current': picked.uri});
-                  if (r != null) setSheet(() => picked = Tone.phone(r['uri'] as String, r['title'] as String? ?? ''));
-                },
-              ),
+              if (Push.available)
+                ListTile(
+                  leading: Icon(picked.uri != null ? Icons.radio_button_checked : Icons.library_music_outlined),
+                  title: Text(l.t(ring ? 'phoneRing' : 'phoneSound')),
+                  subtitle: picked.uri != null ? Text(picked.title ?? '') : null,
+                  onTap: () async {
+                    final r = await _sounds.invokeMapMethod<String, dynamic>('pick', {
+                      'current': picked.uri,
+                      'type': ring ? 'ringtone' : 'notification',
+                    });
+                    if (r == null) return;
+                    final uri = r['uri'] as String;
+                    final title = r['title'] as String? ?? '';
+                    setSheet(() => picked = (ring ? Ring.phone(uri, title) : Tone.phone(uri, title)) as T);
+                  },
+                ),
               Padding(
                 padding: const EdgeInsets.fromLTRB(16, 8, 16, 12),
                 child: SizedBox(
@@ -167,6 +179,15 @@ class _SettingsPageState extends State<SettingsPage> {
     } catch (e) {
       if (mounted) showError(context, e);
     }
+  }
+
+  Future<void> _privacy(Future<void> Function() change) async {
+    try {
+      await change();
+    } catch (e) {
+      if (mounted) showError(context, e);
+    }
+    if (mounted) setState(() {});
   }
 
   Widget _header(String text) => Padding(
@@ -249,14 +270,55 @@ class _SettingsPageState extends State<SettingsPage> {
                 ),
               ),
           ],
+          _header(l.t('callsSection')),
+          ListTile(
+            leading: const Icon(Icons.ring_volume_outlined),
+            title: Text(l.t('ringtone')),
+            subtitle: Text(_toneName(l, Settings.ring)),
+            onTap: () async {
+              final r = await _pickTone(Settings.ring);
+              if (r == null) return;
+              Settings.ring = r;
+              await _saveNotifications();
+            },
+          ),
+          _header(l.t('privacy')),
+          SwitchListTile(
+            secondary: const Icon(Icons.done_all_rounded),
+            title: Text(l.t('readReceipts')),
+            subtitle: Text(l.t('readReceiptsHint')),
+            value: !Peers.hideRead,
+            onChanged: (v) => _privacy(() => Peers.setHideRead(!v)),
+          ),
+          SwitchListTile(
+            secondary: const Icon(Icons.visibility_outlined),
+            title: Text(l.t('lastSeenSetting')),
+            subtitle: Text(l.t('lastSeenHint')),
+            value: !Peers.hideSeen,
+            onChanged: (v) => _privacy(() => Peers.setHideSeen(!v)),
+          ),
+          ListTile(
+            leading: const Icon(Icons.block),
+            title: Text(l.t('blockedPeople')),
+            trailing: Text('${Peers.blocked.length}'),
+            onTap: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => const BlockedPage())),
+          ),
           _header(l.t('appearance')),
           Padding(
             padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
             child: SegmentedButton<ThemeMode>(
               segments: [
                 ButtonSegment(value: ThemeMode.system, label: Text(l.t('themeSystem'))),
-                ButtonSegment(value: ThemeMode.light, icon: const Icon(Icons.light_mode_outlined), label: Text(l.t('themeLight'))),
-                ButtonSegment(value: ThemeMode.dark, icon: const Icon(Icons.dark_mode_outlined), label: Text(l.t('themeDark'))),
+                ButtonSegment(
+                  value: ThemeMode.light,
+                  icon: const Icon(Icons.light_mode_outlined),
+                  label: Text(l.t('themeLight')),
+                ),
+                ButtonSegment(
+                  value: ThemeMode.dark,
+                  icon: const Icon(Icons.dark_mode_outlined),
+                  label: Text(l.t('themeDark')),
+                ),
               ],
               selected: {Settings.theme.value},
               onSelectionChanged: (s) => Settings.setTheme(s.first),
@@ -304,6 +366,62 @@ class _SettingsPageState extends State<SettingsPage> {
           const SizedBox(height: 24),
         ],
       ),
+    );
+  }
+}
+
+/// The people I blocked, each with a button to unblock.
+class BlockedPage extends StatefulWidget {
+  const BlockedPage({super.key});
+
+  @override
+  State<BlockedPage> createState() => _BlockedPageState();
+}
+
+class _BlockedPageState extends State<BlockedPage> {
+  List<Profile>? _people;
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  Future<void> _load() async {
+    final people = <Profile>[];
+    for (final id in Peers.blocked) {
+      final p = await Api.profile(id).catchError((_) => null);
+      if (p != null) people.add(p);
+    }
+    if (mounted) setState(() => _people = people);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final l = L.of(context);
+    final people = _people;
+    return Scaffold(
+      appBar: AppBar(title: Text(l.t('blockedPeople'))),
+      body: people == null
+          ? const Center(child: CircularProgressIndicator())
+          : people.isEmpty
+          ? Center(child: Text(l.t('noBlocked')))
+          : ListView(
+              children: [
+                for (final p in people)
+                  ListTile(
+                    leading: Avatar(name: p.displayName, url: p.avatarUrl),
+                    title: Text(p.displayName),
+                    subtitle: Text('@${p.username}', textDirection: TextDirection.ltr),
+                    trailing: TextButton(
+                      onPressed: () async {
+                        if (await toggleBlock(context, p)) _load();
+                      },
+                      child: Text(l.t('unblock')),
+                    ),
+                  ),
+              ],
+            ),
     );
   }
 }

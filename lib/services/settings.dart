@@ -47,10 +47,47 @@ class Tone {
   }
 
   @override
-  bool operator ==(Object other) => other is Tone && other.id == id && other.uri == uri;
+  bool operator ==(Object other) =>
+      other is Tone && other.runtimeType == runtimeType && other.id == id && other.uri == uri;
 
   @override
-  int get hashCode => Object.hash(id, uri);
+  int get hashCode => Object.hash(runtimeType, id, uri);
+}
+
+/// A ringtone for incoming calls: one of Dardasha's own ([builtIn]) or the
+/// phone's. Like message sounds, each gets its own notification channel.
+class Ring extends Tone {
+  const Ring(super.id);
+  const Ring.phone(super.uri, super.title) : super.phone();
+
+  static const dardasha = Ring('dardasha');
+  static const builtIn = [
+    dardasha,
+    Ring('line'),
+    Ring('digital'),
+    Ring('knock'),
+    Ring('pulse'),
+    Ring('classic'),
+    Ring('marimba'),
+    Ring('soft'),
+  ];
+
+  /// The first keeps the calls channel phones already have.
+  @override
+  String get channel => id == 'dardasha' ? 'calls_v2' : (id != null ? 'call_$id' : 'call_phone_${Tone._hash(uri!)}');
+
+  @override
+  String? get raw => id == null ? null : (id == 'dardasha' ? 'dardasha_ring' : 'ring_$id');
+
+  @override
+  String? get asset => id == null ? null : (id == 'dardasha' ? 'assets/sounds/ring.wav' : 'assets/sounds/ring_$id.wav');
+
+  static Ring fromMap(Map<String, dynamic>? m) {
+    if (m == null) return dardasha;
+    if (m['uri'] is String) return Ring.phone(m['uri'] as String, m['title'] as String? ?? '');
+    final id = m['id'] as String?;
+    return builtIn.firstWhere((t) => t.id == id, orElse: () => dardasha);
+  }
 }
 
 /// This device's choices: look, language and notifications. Kept on the device;
@@ -68,17 +105,21 @@ class Settings {
   static bool messages = true;
   static bool calls = true;
   static Tone tone = Tone.dardasha;
+  static Ring ring = Ring.dardasha;
 
   /// Someone's own sound, by user id.
   static Map<String, Tone> people = {};
 
-  static Future<void> load() async {
+  /// [fresh] re-reads the phone's copy, for a background isolate the app may have changed since.
+  static Future<void> load({bool fresh = false}) async {
     final p = _prefs = await SharedPreferences.getInstance();
+    if (fresh) await p.reload();
     theme.value = ThemeMode.values.asNameMap()[p.getString('theme')] ?? ThemeMode.system;
     language.value = p.getString('language');
     messages = p.getBool('notify_messages') ?? true;
     calls = p.getBool('notify_calls') ?? true;
     tone = Tone.fromMap(_json(p.getString('tone')));
+    ring = Ring.fromMap(_json(p.getString('ring')));
     people = {
       for (final e in (_json(p.getString('people_tones')) ?? {}).entries)
         e.key: Tone.fromMap(Map<String, dynamic>.from(e.value as Map)),
@@ -111,6 +152,7 @@ class Settings {
     await p.setBool('notify_messages', messages);
     await p.setBool('notify_calls', calls);
     await p.setString('tone', jsonEncode(tone.toMap()));
+    await p.setString('ring', jsonEncode(ring.toMap()));
     await p.setString('people_tones', jsonEncode({for (final e in people.entries) e.key: e.value.toMap()}));
   }
 

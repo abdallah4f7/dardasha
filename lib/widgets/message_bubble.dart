@@ -12,7 +12,9 @@ import '../pages/media_viewer.dart';
 import '../pages/web_video_page.dart';
 import '../services/api.dart';
 import '../services/download.dart';
+import '../services/emojis.dart';
 import '../services/link_preview.dart';
+import '../services/presence.dart';
 import 'common.dart';
 import 'report_sheet.dart';
 import 'share_sheet.dart';
@@ -67,9 +69,13 @@ class MessageBubble extends StatelessWidget {
     required this.onDelete,
     this.onSenderTap,
     this.canDeleteAny = false,
+    this.receipt,
   });
 
   final Message message;
+
+  /// Ticks on my own messages; null on other people's.
+  final Receipt? receipt;
   final bool mine;
   final String? senderName;
   final bool compact;
@@ -204,7 +210,7 @@ class MessageBubble extends StatelessWidget {
         case 'download':
           await downloadMessage(context, m);
         case 'copy':
-          await Clipboard.setData(ClipboardData(text: m.content ?? ''));
+          await Clipboard.setData(ClipboardData(text: CustomEmojis.plain(m.content ?? '')));
           if (context.mounted) toast(context, l.t('copied'));
         case 'sticker':
           await Api.saveSticker(m.mediaUrl!);
@@ -219,6 +225,12 @@ class MessageBubble extends StatelessWidget {
     }
   }
 
+  /// Read ticks: a color that stands out from the faint unread ticks, on my bubble
+  /// (blue in light mode, pale in dark mode) or straight on the page for stickers.
+  Color _readColor(bool dark) => _bare
+      ? (dark ? const Color(0xFF64B5F6) : const Color(0xFF1E88E5))
+      : (dark ? const Color(0xFF00796B) : const Color(0xFF7CFFD4));
+
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
@@ -231,12 +243,27 @@ class MessageBubble extends StatelessWidget {
     // Tail corner sits on the sender's side.
     final tailOnRight = mine != isRtl;
 
-    final time = Text(
-      [
-        if (message.meta['edited'] == true) L.of(context).t('edited'),
-        formatTime(context, message.createdAt),
-      ].join(' · '),
-      style: TextStyle(fontSize: 11, color: (_bare ? scheme.onSurface : fg).withValues(alpha: .7)),
+    final faint = (_bare ? scheme.onSurface : fg).withValues(alpha: .7);
+    final r0 = receipt;
+    final time = Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Text(
+          [
+            if (message.meta['edited'] == true) L.of(context).t('edited'),
+            formatTime(context, message.createdAt),
+          ].join(' · '),
+          style: TextStyle(fontSize: 11, color: faint),
+        ),
+        if (r0 != null) ...[
+          const SizedBox(width: 3),
+          Icon(
+            r0 == Receipt.sent ? Icons.done_rounded : Icons.done_all_rounded,
+            size: 15,
+            color: r0 == Receipt.read ? _readColor(Theme.of(context).brightness == Brightness.dark) : faint,
+          ),
+        ],
+      ],
     );
 
     Widget body = switch (message.type) {
@@ -451,11 +478,37 @@ class _TextContentState extends State<_TextContent> {
     super.dispose();
   }
 
+  /// Text with home-made emojis as pictures; links in the text between them.
   List<InlineSpan> _spans(String text) {
     for (final r in _recognizers) {
       r.dispose();
     }
     _recognizers.clear();
+    // Only emojis (up to three): show them big, like a sticker.
+    final bare = text.replaceAll(CustomEmojis.pattern, '').trim();
+    final count = CustomEmojis.pattern.allMatches(text).length;
+    final size = bare.isEmpty && count <= 3 ? 56.0 : 22.0;
+    final spans = <InlineSpan>[];
+    var last = 0;
+    for (final m in CustomEmojis.pattern.allMatches(text)) {
+      if (m.start > last) spans.addAll(_links(text.substring(last, m.start)));
+      final path = m.group(1)!;
+      spans.add(
+        WidgetSpan(
+          alignment: PlaceholderAlignment.middle,
+          child: GestureDetector(
+            onTap: () => _showEmoji(context, path),
+            child: CachedNetworkImage(imageUrl: CustomEmojis.url(path), width: size, height: size),
+          ),
+        ),
+      );
+      last = m.end;
+    }
+    if (last < text.length) spans.addAll(_links(text.substring(last)));
+    return spans;
+  }
+
+  List<InlineSpan> _links(String text) {
     final spans = <InlineSpan>[];
     var last = 0;
     for (final m in RegExp(r'https?://[^\s<>"]+', caseSensitive: false).allMatches(text)) {
@@ -892,4 +945,38 @@ class _VoiceContentState extends State<_VoiceContent> {
       ),
     );
   }
+}
+
+/// Someone's home-made emoji, big, with a button to keep it.
+Future<void> _showEmoji(BuildContext context, String path) async {
+  final l = L.of(context);
+  try {
+    await CustomEmojis.load();
+  } catch (_) {}
+  if (!context.mounted) return;
+  final have = CustomEmojis.mine.value.contains(path);
+  await showDialog<void>(
+    context: context,
+    builder: (c) => AlertDialog(
+      content: CachedNetworkImage(imageUrl: CustomEmojis.url(path), width: 128, height: 128),
+      actions: [
+        if (have)
+          TextButton(onPressed: () => Navigator.pop(c), child: Text(l.t('inMyEmojis')))
+        else
+          FilledButton.icon(
+            icon: const Icon(Icons.add),
+            label: Text(l.t('addToMyEmojis')),
+            onPressed: () async {
+              Navigator.pop(c);
+              try {
+                await CustomEmojis.keep(path);
+                if (context.mounted) toast(context, l.t('emojiAdded'));
+              } catch (e) {
+                if (context.mounted) showError(context, e);
+              }
+            },
+          ),
+      ],
+    ),
+  );
 }

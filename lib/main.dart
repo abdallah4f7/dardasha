@@ -17,6 +17,7 @@ import 'pages/home_page.dart';
 import 'services/accounts.dart';
 import 'services/api.dart';
 import 'services/calls.dart';
+import 'services/presence.dart';
 import 'services/push.dart';
 import 'services/settings.dart';
 
@@ -177,6 +178,7 @@ class _AuthGateState extends State<AuthGate> {
     _userId = user?.id;
     if (user == null) {
       CallService.instance.stop();
+      Peers.instance.stop();
       setState(() => _stage = _Stage.auth);
       return;
     }
@@ -205,6 +207,7 @@ class _AuthGateState extends State<AuthGate> {
       });
     } else if (profile != null || failed) {
       CallService.instance.start();
+      Peers.instance.start();
       Push.register();
       setState(() => _stage = _Stage.home);
     } else if (intent == 'oauth_login') {

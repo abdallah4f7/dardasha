@@ -14,8 +14,9 @@ import '../pages/call_page.dart';
 import '../widgets/call_bubble.dart';
 import 'api.dart';
 import 'camera_fx.dart';
-import 'voice_fx.dart';
+import 'presence.dart';
 import 'push.dart';
+import 'voice_fx.dart';
 
 /// Most people in one call, the caller included. Everyone connects to everyone
 /// else directly, so each extra person costs every phone another stream.
@@ -94,6 +95,7 @@ class CallService {
       return;
     }
     if (data['type'] == 'offer') {
+      if (Peers.blocked.contains(from)) return; // rings for nobody; the caller hears no answer
       if (!_seenCalls.add(callId)) return;
       if (s != null) {
         send(from, {'type': 'busy', 'callId': callId});
@@ -115,19 +117,28 @@ class CallService {
     final roster = [
       for (final r in (data['roster'] as List? ?? const []))
         if (r is Map && r['id'] != myId && r['id'] != from)
-          Profile(id: r['id'] as String, username: '', displayName: r['name'] as String? ?? '', avatarUrl: r['avatar'] as String?),
+          Profile(
+            id: r['id'] as String,
+            username: '',
+            displayName: r['name'] as String? ?? '',
+            avatarUrl: r['avatar'] as String?,
+          ),
     ];
-    final s = CallSession(
-      callId: callId,
-      video: data['video'] == true,
-      outgoing: false,
-      conversationId: data['conv'] as String?,
-      groupName: data['group'] as String?,
-      // Older versions don't say: then it is a plain call between the two of us.
-      core: {...?(data['core'] as List?)?.cast<String>(), if (data['core'] == null) ...[from, myId]},
-    )
-      .._inviter = inviter
-      .._roster = roster;
+    final s =
+        CallSession(
+            callId: callId,
+            video: data['video'] == true,
+            outgoing: false,
+            conversationId: data['conv'] as String?,
+            groupName: data['group'] as String?,
+            // Older versions don't say: then it is a plain call between the two of us.
+            core: {
+              ...?(data['core'] as List?)?.cast<String>(),
+              if (data['core'] == null) ...[from, myId],
+            },
+          )
+          .._inviter = inviter
+          .._roster = roster;
     s._peerFor(inviter)._offer = data['sdp'] as String?;
     active = s;
     navigatorKey.currentState?.push(MaterialPageRoute(builder: (_) => CallPage(session: s)));
@@ -528,11 +539,9 @@ class CallSession extends ChangeNotifier {
       await _answer(p, p._offer);
       // Tell everyone else in the call we're here; each of them connects to us.
       for (final other in _roster) {
-        _svc.send(other.id, {
-          'type': 'joined',
-          'callId': callId,
-          'name': (await Api.profile(myId))?.displayName,
-        }).catchError((_) {});
+        _svc
+            .send(other.id, {'type': 'joined', 'callId': callId, 'name': (await Api.profile(myId))?.displayName})
+            .catchError((_) {});
       }
     } catch (_) {
       hangup(reason: 'error');
@@ -591,7 +600,12 @@ class CallSession extends ChangeNotifier {
       peers.remove(from);
     }
     final p = _peerFor(
-      Profile(id: from, username: '', displayName: d['fromName'] as String? ?? '', avatarUrl: d['fromAvatar'] as String?),
+      Profile(
+        id: from,
+        username: '',
+        displayName: d['fromName'] as String? ?? '',
+        avatarUrl: d['fromAvatar'] as String?,
+      ),
     );
     try {
       await _answer(p, d['sdp'] as String?);
@@ -663,7 +677,8 @@ class CallSession extends ChangeNotifier {
           if (r is! Map) continue;
           final id = r['id'] as String?;
           if (id == null || id == myId || peers.containsKey(id)) continue;
-          _svc.send(id, {'type': 'joined', 'callId': callId, 'name': (await Api.profile(myId))?.displayName})
+          _svc
+              .send(id, {'type': 'joined', 'callId': callId, 'name': (await Api.profile(myId))?.displayName})
               .catchError((_) {});
         }
       case 'kick':
@@ -691,12 +706,9 @@ class CallSession extends ChangeNotifier {
   }
 
   void _sendMediaTo(CallPeer p) {
-    _svc.send(p.id, {
-      'type': 'media',
-      'callId': callId,
-      'video': cameraOn || sharingScreen,
-      'screen': sharingScreen,
-    }).catchError((_) {});
+    _svc
+        .send(p.id, {'type': 'media', 'callId': callId, 'video': cameraOn || sharingScreen, 'screen': sharingScreen})
+        .catchError((_) {});
   }
 
   void _sendMedia() {
