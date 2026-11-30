@@ -1,0 +1,117 @@
+# Publishes a prepared update at a set time, with nobody's computer on.
+#
+# Prepared beforehand: the update on the branch release-<version> (app code and
+# the built web app in docs/app), the Android app on a draft GitHub release
+# v<version>, and the database changes in supabase/release-<version>.sql.
+#
+# At the time: database first (all or nothing), then the notification function,
+# then the web app (main moves up to the release branch), then the release goes
+# public so phones see the update. If a step fails, the ones after it don't run.
+#
+# Secret: SUPABASE_ACCESS_TOKEN (a Supabase personal access token).
+name: Release
+
+on:
+  schedule:
+    # Thursday 3 December 2026, 4:00 PM in Saudi Arabia (1:00 PM UTC). GitHub can
+    # start scheduled jobs late, so it starts early and waits for the minute.
+    - cron: '45 12 3 12 *'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Version to publish'
+        default: '1.4.4'
+      dry_run:
+        description: 'Only check that everything is ready'
+        type: boolean
+        default: true
+
+permissions:
+  contents: write
+  pages: write
+
+concurrency: release
+
+env:
+  VERSION: ${{ inputs.version || '1.4.4' }}
+  PUBLISH_AT: '2026-12-03T13:00:00Z'
+  PROJECT_REF: ltoemjqnzpivziwmxpjk
+  SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+  GH_TOKEN: ${{ github.token }}
+  DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run }}
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: release-${{ env.VERSION }}
+          fetch-depth: 0
+
+      - name: Is everything ready?
+        run: |
+          set -euo pipefail
+          draft=$(gh release view "v$VERSION" --json isDraft --jq .isDraft 2>/dev/null || echo missing)
+          if [ "$draft" != "true" ]; then
+            echo "No draft release v$VERSION (already published, or never prepared): nothing to do."
+            echo "SKIP=1" >> "$GITHUB_ENV"
+            exit 0
+          fi
+          gh release view "v$VERSION" --json assets --jq '.assets[].name' | grep -qx 'Dardasha.apk'
+          test -f "supabase/release-$VERSION.sql"
+          grep -q "^version: $VERSION+" pubspec.yaml
+          grep -q "\"version\":\"$VERSION\"" docs/app/version.json
+          # main must be an ancestor of the release branch, so moving it up loses nothing.
+          git merge-base --is-ancestor origin/main HEAD
+          code=$(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $SUPABASE_ACCESS_TOKEN" \
+            "https://api.supabase.com/v1/projects/$PROJECT_REF")
+          test "$code" = 200
+          echo "Ready: v$VERSION"
+
+      - name: Wait for the time
+        if: env.SKIP != '1' && env.DRY_RUN != 'true' && github.event_name == 'schedule'
+        run: |
+          now=$(date -u +%s); at=$(date -u -d "$PUBLISH_AT" +%s)
+          if [ "$now" -lt "$at" ]; then sleep $((at - now)); fi
+
+      - name: Database
+        if: env.SKIP != '1' && env.DRY_RUN != 'true'
+        run: |
+          set -euo pipefail
+          jq -Rs '{query: .}' "supabase/release-$VERSION.sql" > /tmp/query.json
+          code=$(curl -s -o /tmp/out.json -w '%{http_code}' -X POST \
+            -H "Authorization: Bearer $SUPABASE_ACCESS_TOKEN" -H 'Content-Type: application/json' \
+            --data @/tmp/query.json "https://api.supabase.com/v1/projects/$PROJECT_REF/database/query")
+          cat /tmp/out.json; echo
+          test "$code" -ge 200 -a "$code" -lt 300
+
+      - name: Notification function
+        if: env.SKIP != '1' && env.DRY_RUN != 'true'
+        run: npx --yes supabase functions deploy push --project-ref "$PROJECT_REF" --use-api
+
+      - name: Web app
+        if: env.SKIP != '1' && env.DRY_RUN != 'true'
+        run: |
+          set -euo pipefail
+          git push origin "HEAD:main"
+          # Pushes made by this job don't start GitHub Pages by themselves.
+          gh api -X POST "repos/$GITHUB_REPOSITORY/pages/builds" || true
+
+      - name: Android update
+        if: env.SKIP != '1' && env.DRY_RUN != 'true'
+        run: gh release edit "v$VERSION" --draft=false --latest --target main
+
+      - name: Check it is out
+        if: env.SKIP != '1' && env.DRY_RUN != 'true'
+        run: |
+          set -euo pipefail
+          test "$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)" = "v$VERSION"
+          for i in $(seq 1 30); do
+            if curl -s "https://abdallah4f7.github.io/dardasha/app/version.json?t=$(date +%s)" | grep -q "\"version\":\"$VERSION\""; then
+              echo "Web app is on $VERSION"; exit 0
+            fi
+            sleep 20
+          done
+          echo "The web app didn't show $VERSION within 10 minutes" >&2
+          exit 1
