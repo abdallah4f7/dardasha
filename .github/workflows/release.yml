@@ -59,7 +59,9 @@ jobs:
             echo "SKIP=1" >> "$GITHUB_ENV"
             exit 0
           fi
-          gh release view "v$VERSION" --json assets --jq '.assets[].name' | grep -qx 'Dardasha.apk'
+          # (Into a variable first: grep -q stops reading early, which pipefail counts as a failure.)
+          assets=$(gh release view "v$VERSION" --json assets --jq '.assets[].name')
+          echo "$assets" | grep -qx 'Dardasha.apk'
           test -f "supabase/release-$VERSION.sql"
           grep -q "^version: $VERSION+" pubspec.yaml
           grep -q "\"version\":\"$VERSION\"" docs/app/version.json
