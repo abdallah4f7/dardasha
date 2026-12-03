@@ -14,9 +14,9 @@ name: Release
 
 on:
   schedule:
-    # Thursday 3 December 2026, 4:00 PM in Saudi Arabia (1:00 PM UTC). GitHub can
+    # Thursday 3 December 2026, 2:00 PM in Saudi Arabia (11:00 AM UTC). GitHub can
     # start scheduled jobs late, so it starts early and waits for the minute.
-    - cron: '45 12 3 12 *'
+    - cron: '45 10 3 12 *'
   workflow_dispatch:
     inputs:
       version:
@@ -35,7 +35,7 @@ concurrency: release
 
 env:
   VERSION: ${{ inputs.version || '1.5.0' }}
-  PUBLISH_AT: '2026-12-03T13:00:00Z'
+  PUBLISH_AT: '2026-12-03T11:00:00Z'
   PROJECT_REF: ltoemjqnzpivziwmxpjk
   SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
   GH_TOKEN: ${{ github.token }}
