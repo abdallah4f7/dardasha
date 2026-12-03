@@ -312,7 +312,7 @@ async function onModeration(uid: string, reportId: string) {
 // A new version is out: tells every phone, in its own language. Only the release
 // job can ask for this, with the project's service key.
 async function onAppUpdate(version: string, dry: boolean) {
-  if (!/^d+.d+.d+$/.test(version)) return new Response('Bad version', { status: 400 });
+  if (!/^\d+\.\d+\.\d+$/.test(version)) return new Response('Bad version', { status: 400 });
   if (dry) return new Response('ready');
   await sendTo(null, {
     data: { type: 'app_update', version },
