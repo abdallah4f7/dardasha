@@ -99,7 +99,7 @@ jobs:
 
       - name: Notification function
         if: env.SKIP != '1' && env.DRY_RUN != 'true'
-        run: npx --yes supabase functions deploy push --project-ref "$PROJECT_REF" --use-api
+        run: npx --yes supabase functions deploy push --project-ref "$PROJECT_REF" --use-api --yes
 
       - name: Web app
         if: env.SKIP != '1' && env.DRY_RUN != 'true'
