@@ -154,7 +154,14 @@ class Push {
     for (final old in const ['messages', 'calls']) {
       await android?.deleteNotificationChannel(channelId: old);
     }
-    for (final t in {...Tone.builtIn, Settings.tone, ...Settings.people.values, Ring.dardasha, Settings.ring}) {
+    for (final t in {
+      ...Tone.builtIn,
+      Settings.tone,
+      ...Settings.people.values,
+      Ring.dardasha,
+      Settings.ring,
+      ...Settings.ringPeople.values,
+    }) {
       await ensureChannel(t);
     }
   }
@@ -194,7 +201,7 @@ class Push {
     try {
       final token = await FirebaseMessaging.instance.getToken();
       if (token == null) return;
-      for (final t in {Settings.tone, ...Settings.people.values, Settings.ring}) {
+      for (final t in {Settings.tone, ...Settings.people.values, Settings.ring, ...Settings.ringPeople.values}) {
         await ensureChannel(t);
       }
       await db
@@ -258,7 +265,7 @@ class Push {
     final body = _isAr
         ? (video ? 'مكالمة فيديو واردة' : 'مكالمة صوتية واردة')
         : (video ? 'Incoming video call' : 'Incoming voice call');
-    final ring = Settings.ring;
+    final ring = Settings.ringFor(d['caller'] as String?);
     await ensureChannel(ring);
     await _local.show(
       id: _callNotificationId,

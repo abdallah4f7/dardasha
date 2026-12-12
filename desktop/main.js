@@ -1,10 +1,11 @@
 // Dardasha for Windows: the web app in its own window, so it is always as new as the web.
 const { app, BrowserWindow, desktopCapturer, session, shell } = require('electron');
 const path = require('path');
+const { watchGames } = require('./games');
 
 const APP_URL = 'https://abdallah4f7.github.io/dardasha/app/';
-// Sign-in pages have to stay in the window so the login comes back to the app.
-const INSIDE = [/^https:\/\/abdallah4f7\.github\.io\/dardasha\//, /^https:\/\/accounts\.google\.com\//, /\.supabase\.co\//];
+// Popups that belong to the app or its sign-in stay in the app; other links go to the browser.
+const INSIDE = [/^https:\/\/abdallah4f7\.github\.io\/dardasha\//, /^https:\/\/[^/]*\.(google|supabase)\.[a-z.]+\//];
 
 let win;
 
@@ -40,7 +41,7 @@ function start() {
     height: 760,
     minWidth: 380,
     minHeight: 500,
-    title: 'دردشة',
+    title: 'مرسال',
     icon: path.join(__dirname, 'build', 'icon.png'),
     autoHideMenuBar: true,
     backgroundColor: '#0e1222',
@@ -53,11 +54,10 @@ function start() {
     shell.openExternal(url);
     return { action: 'deny' };
   });
-  win.webContents.on('will-navigate', (e, url) => {
-    if (INSIDE.some((r) => r.test(url))) return;
-    e.preventDefault();
-    shell.openExternal(url);
-  });
+  // The window itself only leaves the app to sign in, and Google passes through
+  // country sites (google.com.sa…) on the way, so it may follow wherever that leads.
 
   win.loadURL(APP_URL);
+  // Tells the app what game is running, for friends to see if its owner chose to share that.
+  watchGames(win);
 }

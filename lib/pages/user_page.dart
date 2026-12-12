@@ -4,6 +4,7 @@ import '../l10n.dart';
 import '../models.dart';
 import '../services/api.dart';
 import '../services/calls.dart';
+import '../services/games.dart';
 import '../services/presence.dart';
 import '../widgets/avatar.dart';
 import '../widgets/block.dart';
@@ -26,6 +27,7 @@ class UserPage extends StatefulWidget {
 
 class _UserPageState extends State<UserPage> {
   Friendship? _friendship;
+  Activity? _game;
   bool _loaded = false;
   bool _busy = false;
 
@@ -35,6 +37,9 @@ class _UserPageState extends State<UserPage> {
   void initState() {
     super.initState();
     _loadFriendship();
+    Games.of([u.id]).then((g) {
+      if (mounted) setState(() => _game = g[u.id]);
+    });
   }
 
   Future<void> _loadFriendship() async {
@@ -152,6 +157,14 @@ class _UserPageState extends State<UserPage> {
               textAlign: TextAlign.center,
               textDirection: TextDirection.ltr,
               style: TextStyle(color: scheme.onSurfaceVariant),
+            ),
+          ],
+          if (_game != null) ...[
+            const SizedBox(height: 10),
+            Text(
+              playingLabel(l, _game!),
+              textAlign: TextAlign.center,
+              style: TextStyle(color: scheme.primary, fontWeight: FontWeight.w600),
             ),
           ],
           if (!isMe) ...[

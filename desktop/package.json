@@ -2,7 +2,7 @@
   "name": "dardasha",
   "productName": "Dardasha",
   "version": "1.0.0",
-  "description": "دردشة",
+  "description": "مرسال",
   "author": "abdallah4f7",
   "main": "main.js",
   "private": true,
@@ -17,7 +17,7 @@
   "build": {
     "appId": "com.abdallah4f7.dardasha",
     "productName": "Dardasha",
-    "files": ["main.js", "build/icon.png"],
+    "files": ["main.js", "games.js", "build/icon.png"],
     "win": {
       "target": "nsis",
       "icon": "build/icon.png",
@@ -26,8 +26,8 @@
     "nsis": {
       "oneClick": true,
       "perMachine": false,
-      "shortcutName": "دردشة",
-      "uninstallDisplayName": "دردشة"
+      "shortcutName": "مرسال",
+      "uninstallDisplayName": "مرسال"
     }
   }
 }

@@ -319,8 +319,8 @@ async function onAppUpdate(version: string, dry: boolean) {
     tag: 'app_update',
     notification: (lang) =>
       lang === 'ar'
-        ? { title: `👑 تحديث دردشة ${version}`, body: 'نزل تحديث جديد، افتح التطبيق وحدّث' }
-        : { title: `👑 Dardasha ${version}`, body: 'A new update is out. Open the app to update.' },
+        ? { title: `👑 تحديث مرسال ${version}`, body: 'نزل تحديث جديد، افتح التطبيق وحدّث' }
+        : { title: `👑 Mirsal ${version}`, body: 'A new update is out. Open the app to update.' },
   });
   return new Response('ok');
 }

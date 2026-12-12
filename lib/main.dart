@@ -17,6 +17,8 @@ import 'pages/home_page.dart';
 import 'services/accounts.dart';
 import 'services/api.dart';
 import 'services/calls.dart';
+import 'services/games.dart';
+import 'services/incoming_share.dart';
 import 'services/presence.dart';
 import 'services/push.dart';
 import 'services/settings.dart';
@@ -34,6 +36,7 @@ Future<void> main() async {
   Accounts.start();
   CallService.instance.navigatorKey = navigatorKey;
   await Push.init(navigatorKey);
+  IncomingShare.init(navigatorKey);
   runApp(const ChatApp());
 }
 
@@ -208,6 +211,7 @@ class _AuthGateState extends State<AuthGate> {
     } else if (profile != null || failed) {
       CallService.instance.start();
       Peers.instance.start();
+      Games.load();
       Push.register();
       setState(() => _stage = _Stage.home);
     } else if (intent == 'oauth_login') {

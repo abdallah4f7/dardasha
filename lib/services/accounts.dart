@@ -5,6 +5,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 import 'api.dart';
+import 'games.dart';
 import 'presence.dart';
 import 'push.dart';
 
@@ -79,7 +80,10 @@ class Accounts {
 
   /// Moves to [a]. Throws if its session ended elsewhere; it is then forgotten.
   static Future<void> switchTo(SavedAccount a) async {
-    if (db.auth.currentUser != null) await Peers.instance.leave();
+    if (db.auth.currentUser != null) {
+      await Peers.instance.leave();
+      await Games.stopWatcher();
+    }
     try {
       await db.auth.setSession(a.refreshToken);
     } catch (_) {
@@ -92,6 +96,7 @@ class Accounts {
   static Future<void> signOut() async {
     final me = db.auth.currentUser?.id;
     await Peers.instance.leave();
+    await Games.stopWatcher();
     await Push.unregister();
     if (me != null) await forget(me);
     await db.auth.signOut();

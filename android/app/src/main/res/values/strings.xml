@@ -1,5 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">Chat</string>
+    <string name="app_name">Mirsal</string>
     <string name="screen_sharing">Sharing your screen</string>
+    <string name="games_channel">What you play</string>
+    <string name="games_watching">Showing your friends what you play</string>
 </resources>

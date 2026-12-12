@@ -85,7 +85,7 @@ class _CallPageState extends State<CallPage> with WidgetsBindingObserver {
     try {
       if (!_toneLoaded) {
         _toneLoaded = true;
-        final ring = Settings.ring;
+        final ring = Settings.ringFor(s.caller);
         if (s.outgoing) {
           await _tone.setAsset('assets/sounds/ringback.wav');
         } else {

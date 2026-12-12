@@ -62,16 +62,21 @@ void main() {
     Settings.messages = false;
     Settings.tone = const Tone('pop');
     Settings.ring = const Ring('digital');
+    Settings.ringPeople = {'u1': const Ring('knock')};
     Settings.people = {'u1': const Tone.phone('content://x/2', 'Beep')};
     await Settings.saveNotifications();
     await Settings.setTheme(ThemeMode.dark);
     await Settings.setLanguage('en');
 
     Settings.people = {};
+    Settings.ringPeople = {};
     await Settings.load();
     expect(Settings.messages, isFalse);
     expect(Settings.tone, const Tone('pop'));
     expect(Settings.ring, const Ring('digital'));
+    expect(Settings.ringFor('u1'), const Ring('knock'));
+    expect(Settings.ringFor('u2'), const Ring('digital'));
+    expect(Settings.ringFor(null), const Ring('digital'));
     expect(Settings.toneFor('u1').title, 'Beep');
     expect(Settings.toneFor('u2'), const Tone('pop'));
     expect(Settings.theme.value, ThemeMode.dark);
@@ -97,12 +102,17 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
+    // Top to bottom, as the page is laid out.
+    expect(find.text('نغمة الاتصال'), findsOneWidget);
+    await tester.scrollUntilVisible(find.text('خلّ أصدقائي يعرفون وش ألعب'), 200);
+    expect(find.text('خلّ أصدقائي يعرفون وش ألعب'), findsOneWidget);
+    await tester.scrollUntilVisible(find.text('علامات القراءة'), 200);
+    expect(find.text('علامات القراءة'), findsOneWidget);
+    await tester.scrollUntilVisible(find.text('داكن'), 200);
     expect(find.text('الوضع الليلي'), findsOneWidget);
     await tester.tap(find.text('داكن'));
     await tester.pumpAndSettle();
     expect(Settings.theme.value, ThemeMode.dark);
-    expect(find.text('نغمة الاتصال'), findsOneWidget);
-    expect(find.text('علامات القراءة'), findsOneWidget);
     await tester.scrollUntilVisible(find.text('حذف الحساب'), 200);
     expect(find.text('حذف الحساب'), findsOneWidget);
   });

@@ -1,5 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">دردشة</string>
+    <string name="app_name">مرسال</string>
     <string name="screen_sharing">جاري مشاركة الشاشة</string>
+    <string name="games_channel">وش تلعب</string>
+    <string name="games_watching">مرسال يعلّم أصدقاءك وش تلعب</string>
 </resources>

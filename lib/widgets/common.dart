@@ -4,6 +4,7 @@ import 'package:intl/intl.dart';
 import '../l10n.dart';
 import '../services/api.dart';
 import '../services/emojis.dart';
+import '../services/games.dart';
 
 void toast(BuildContext context, String text) {
   ScaffoldMessenger.of(context)
@@ -70,6 +71,19 @@ String contentTypeFor(String path) {
 }
 
 /// Short label for the chat list ("📷 Photo" etc).
+/// "🎮 Playing Fortnite on the phone".
+String playingLabel(L l, Activity a) => l
+    .t('playing')
+    .replaceAll('{game}', a.game)
+    .replaceAll(
+      '{device}',
+      l.t(switch (a.device) {
+        'phone' => 'onPhone',
+        'pc' => 'onPc',
+        _ => 'onConsole',
+      }),
+    );
+
 String lastMessageLabel(L l, String? type, String? text) => switch (type) {
   'image' => '📷 ${l.t('photo')}',
   'video' => '🎬 ${l.t('video')}',

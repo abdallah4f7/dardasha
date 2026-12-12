@@ -110,6 +110,9 @@ class Settings {
   /// Someone's own sound, by user id.
   static Map<String, Tone> people = {};
 
+  /// Someone's own ringtone, by user id.
+  static Map<String, Ring> ringPeople = {};
+
   /// [fresh] re-reads the phone's copy, for a background isolate the app may have changed since.
   static Future<void> load({bool fresh = false}) async {
     final p = _prefs = await SharedPreferences.getInstance();
@@ -120,6 +123,10 @@ class Settings {
     calls = p.getBool('notify_calls') ?? true;
     tone = Tone.fromMap(_json(p.getString('tone')));
     ring = Ring.fromMap(_json(p.getString('ring')));
+    ringPeople = {
+      for (final e in (_json(p.getString('people_rings')) ?? {}).entries)
+        e.key: Ring.fromMap(Map<String, dynamic>.from(e.value as Map)),
+    };
     people = {
       for (final e in (_json(p.getString('people_tones')) ?? {}).entries)
         e.key: Tone.fromMap(Map<String, dynamic>.from(e.value as Map)),
@@ -153,9 +160,13 @@ class Settings {
     await p.setBool('notify_calls', calls);
     await p.setString('tone', jsonEncode(tone.toMap()));
     await p.setString('ring', jsonEncode(ring.toMap()));
+    await p.setString('people_rings', jsonEncode({for (final e in ringPeople.entries) e.key: e.value.toMap()}));
     await p.setString('people_tones', jsonEncode({for (final e in people.entries) e.key: e.value.toMap()}));
   }
 
   /// The sound for a message from [senderId].
   static Tone toneFor(String? senderId) => people[senderId] ?? tone;
+
+  /// The ringtone for a call from [callerId].
+  static Ring ringFor(String? callerId) => ringPeople[callerId] ?? ring;
 }

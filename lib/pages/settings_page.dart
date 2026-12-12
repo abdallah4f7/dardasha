@@ -6,6 +6,7 @@ import '../l10n.dart';
 import '../models.dart';
 import '../services/accounts.dart';
 import '../services/api.dart';
+import '../services/games.dart';
 import '../services/presence.dart';
 import '../services/push.dart';
 import '../services/settings.dart';
@@ -28,23 +29,35 @@ class _SettingsPageState extends State<SettingsPage> {
   final _player = AudioPlayer();
   Map<String, Profile> _people = {};
   List<SavedAccount> _accounts = [];
+  bool _usageAccess = false;
+  late final AppLifecycleListener _life;
 
   @override
   void initState() {
     super.initState();
     _load();
+    _checkUsageAccess();
+    // Back from Android's settings, perhaps with usage access now granted.
+    _life = AppLifecycleListener(
+      onResume: () async {
+        final had = _usageAccess;
+        await _checkUsageAccess();
+        if (!had && _usageAccess) await Games.resumeWatcher();
+      },
+    );
   }
 
   @override
   void dispose() {
     _player.dispose();
+    _life.dispose();
     super.dispose();
   }
 
   Future<void> _load() async {
     final accounts = await Accounts.all();
     final people = <String, Profile>{};
-    for (final id in Settings.people.keys) {
+    for (final id in {...Settings.people.keys, ...Settings.ringPeople.keys}) {
       final p = await Api.profile(id).catchError((_) => null);
       if (p != null) people[id] = p;
     }
@@ -126,19 +139,45 @@ class _SettingsPageState extends State<SettingsPage> {
     ).whenComplete(_player.stop);
   }
 
-  Future<void> _addPeople() async {
-    final ids = await Navigator.of(context).push<List<String>>(
-      MaterialPageRoute(builder: (_) => NewChatPage(pickMany: true, exclude: {myId, ...Settings.people.keys})),
-    );
+  /// Picks people, then the sound (or ringtone) they get: into [map], starting from [start].
+  Future<void> _addPeople<T extends Tone>(Map<String, T> map, T start) async {
+    final ids = await Navigator.of(
+      context,
+    ).push<List<String>>(MaterialPageRoute(builder: (_) => NewChatPage(pickMany: true, exclude: {myId, ...map.keys})));
     if (ids == null || ids.isEmpty || !mounted) return;
-    final tone = await _pickTone(Settings.tone);
+    final tone = await _pickTone(start);
     if (tone == null) return;
     for (final id in ids) {
-      Settings.people[id] = tone;
+      map[id] = tone;
     }
     await _saveNotifications();
     await _load();
   }
+
+  /// Each person given their own sound in [map], to change or remove.
+  List<Widget> _peopleTiles<T extends Tone>(L l, Map<String, T> map) => [
+    for (final e in map.entries)
+      ListTile(
+        contentPadding: const EdgeInsetsDirectional.only(start: 32, end: 8),
+        leading: Avatar(name: _people[e.key]?.displayName ?? '', url: _people[e.key]?.avatarUrl, radius: 16),
+        title: Text(_people[e.key]?.displayName ?? '…'),
+        subtitle: Text(_toneName(l, e.value)),
+        onTap: () async {
+          final t = await _pickTone(e.value);
+          if (t == null) return;
+          map[e.key] = t;
+          await _saveNotifications();
+        },
+        trailing: IconButton(
+          tooltip: l.t('remove'),
+          icon: const Icon(Icons.close),
+          onPressed: () {
+            map.remove(e.key);
+            _saveNotifications();
+          },
+        ),
+      ),
+  ];
 
   Future<void> _switchTo(SavedAccount a) async {
     try {
@@ -176,6 +215,84 @@ class _SettingsPageState extends State<SettingsPage> {
     if (sure != true || !mounted) return;
     try {
       await Accounts.deleteMine();
+    } catch (e) {
+      if (mounted) showError(context, e);
+    }
+  }
+
+  Future<void> _setShareGames(bool on) async {
+    try {
+      await Games.setShare(on);
+    } catch (e) {
+      if (mounted) showError(context, e);
+    }
+    await _checkUsageAccess();
+    if (on && Games.canWatchPhone && !_usageAccess && mounted) {
+      final l = L.of(context);
+      final open = await showDialog<bool>(
+        context: context,
+        builder: (c) => AlertDialog(
+          title: Text(l.t('usageAccess')),
+          content: Text(l.t('usageAccessBody')),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(c, false), child: Text(l.t('later'))),
+            FilledButton(onPressed: () => Navigator.pop(c, true), child: Text(l.t('openSettings'))),
+          ],
+        ),
+      );
+      if (open == true) await Games.openUsageAccess();
+    }
+    if (mounted) setState(() {});
+  }
+
+  Future<void> _checkUsageAccess() async {
+    final has = await Games.hasUsageAccess();
+    if (mounted && has != _usageAccess) setState(() => _usageAccess = has);
+  }
+
+  /// A game typed in by hand, for any device; it shows for six hours.
+  Future<void> _typeGame() async {
+    final l = L.of(context);
+    final name = TextEditingController();
+    var device = 'console';
+    final r = await showDialog<(String?, String)>(
+      context: context,
+      builder: (c) => StatefulBuilder(
+        builder: (c, set) => AlertDialog(
+          title: Text(l.t('typeGame')),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              TextField(
+                controller: name,
+                autofocus: true,
+                maxLength: 80,
+                decoration: InputDecoration(hintText: l.t('gameName')),
+              ),
+              const SizedBox(height: 8),
+              SegmentedButton<String>(
+                showSelectedIcon: false,
+                segments: [
+                  ButtonSegment(value: 'phone', icon: const Icon(Icons.smartphone), tooltip: l.t('onPhone')),
+                  ButtonSegment(value: 'pc', icon: const Icon(Icons.computer), tooltip: l.t('onPc')),
+                  ButtonSegment(value: 'console', icon: const Icon(Icons.sports_esports), tooltip: l.t('onConsole')),
+                ],
+                selected: {device},
+                onSelectionChanged: (s) => set(() => device = s.first),
+              ),
+            ],
+          ),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(c, (null, device)), child: Text(l.t('stopPlaying'))),
+            FilledButton(onPressed: () => Navigator.pop(c, (name.text.trim(), device)), child: Text(l.t('save'))),
+          ],
+        ),
+      ),
+    );
+    if (r == null) return;
+    try {
+      await Games.setManual(r.$1 == null || r.$1!.isEmpty ? null : r.$1, r.$2);
+      if (mounted) toast(context, l.t(r.$1 == null || r.$1!.isEmpty ? 'gameCleared' : 'gameSaved'));
     } catch (e) {
       if (mounted) showError(context, e);
     }
@@ -246,29 +363,9 @@ class _SettingsPageState extends State<SettingsPage> {
               title: Text(l.t('peopleSounds')),
               subtitle: Text(l.t('peopleSoundsHint')),
               trailing: const Icon(Icons.person_add_alt_1_outlined),
-              onTap: _addPeople,
+              onTap: () => _addPeople(Settings.people, Settings.tone),
             ),
-            for (final e in Settings.people.entries)
-              ListTile(
-                contentPadding: const EdgeInsetsDirectional.only(start: 32, end: 8),
-                leading: Avatar(name: _people[e.key]?.displayName ?? '', url: _people[e.key]?.avatarUrl, radius: 16),
-                title: Text(_people[e.key]?.displayName ?? '…'),
-                subtitle: Text(_toneName(l, e.value)),
-                onTap: () async {
-                  final t = await _pickTone(e.value);
-                  if (t == null) return;
-                  Settings.people[e.key] = t;
-                  await _saveNotifications();
-                },
-                trailing: IconButton(
-                  tooltip: l.t('remove'),
-                  icon: const Icon(Icons.close),
-                  onPressed: () {
-                    Settings.people.remove(e.key);
-                    _saveNotifications();
-                  },
-                ),
-              ),
+            ..._peopleTiles(l, Settings.people),
           ],
           _header(l.t('callsSection')),
           ListTile(
@@ -282,6 +379,36 @@ class _SettingsPageState extends State<SettingsPage> {
               await _saveNotifications();
             },
           ),
+          ListTile(
+            leading: const Icon(Icons.contact_phone_outlined),
+            title: Text(l.t('peopleRings')),
+            subtitle: Text(l.t('peopleRingsHint')),
+            trailing: const Icon(Icons.person_add_alt_1_outlined),
+            onTap: () => _addPeople(Settings.ringPeople, Settings.ring),
+          ),
+          ..._peopleTiles(l, Settings.ringPeople),
+          _header(l.t('games')),
+          SwitchListTile(
+            secondary: const Icon(Icons.sports_esports_outlined),
+            title: Text(l.t('shareGames')),
+            subtitle: Text(l.t('shareGamesHint')),
+            value: Games.share,
+            onChanged: _setShareGames,
+          ),
+          if (Games.share && Games.canWatchPhone && !_usageAccess)
+            ListTile(
+              leading: Icon(Icons.info_outline, color: scheme.error),
+              title: Text(l.t('usageAccess')),
+              subtitle: Text(l.t('usageAccessHint')),
+              onTap: Games.openUsageAccess,
+            ),
+          if (Games.share)
+            ListTile(
+              leading: const Icon(Icons.edit_outlined),
+              title: Text(l.t('typeGame')),
+              subtitle: Text(l.t('typeGameHint')),
+              onTap: _typeGame,
+            ),
           _header(l.t('privacy')),
           SwitchListTile(
             secondary: const Icon(Icons.done_all_rounded),

@@ -22,8 +22,61 @@ class MainActivity : FlutterActivity() {
     /** Waiting for the phone's sound picker to close. */
     private var pickingSound: MethodChannel.Result? = null
 
+    /** What another app shared, until the app takes it; and the way to tell the app about more. */
+    private var shared: Map<String, Any?>? = null
+    private var incoming: MethodChannel? = null
+
+    /** Reads a share off the main thread (files are copied), then hands it over. */
+    private fun receive(intent: Intent?) {
+        if (intent?.action != Intent.ACTION_SEND && intent?.action != Intent.ACTION_SEND_MULTIPLE) return
+        Thread {
+            val share = IncomingShare.read(applicationContext, intent) ?: return@Thread
+            runOnUiThread {
+                shared = share
+                incoming?.invokeMethod("shared", null)
+            }
+        }.start()
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        // A copy, then cleared: turning the phone recreates the screen with the same intent.
+        intent?.let { receive(Intent(it)); it.action = null }
+    }
+
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        incoming = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "dardasha/incoming").apply {
+            setMethodCallHandler { call, result ->
+                if (call.method != "take") return@setMethodCallHandler result.notImplemented()
+                result.success(shared)
+                shared = null
+            }
+        }
+        receive(intent)
+        // What game is being played: usage access, and the watcher that uses it.
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "dardasha/games").setMethodCallHandler { call, result ->
+            when (call.method) {
+                "hasAccess" -> result.success(GameWatchService.hasAccess(this))
+                "openAccess" -> {
+                    startActivity(Intent(android.provider.Settings.ACTION_USAGE_ACCESS_SETTINGS))
+                    result.success(null)
+                }
+                "start" -> {
+                    val intent = Intent(this, GameWatchService::class.java)
+                        .putExtra("url", call.argument<String>("url"))
+                        .putExtra("apiKey", call.argument<String>("apiKey"))
+                        .putExtra("key", call.argument<String>("key"))
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) startForegroundService(intent) else startService(intent)
+                    result.success(null)
+                }
+                "stop" -> {
+                    GameWatchService.stop(this)
+                    result.success(null)
+                }
+                else -> result.notImplemented()
+            }
+        }
         // The phone's own notification sounds; people can add their own files there too.
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "dardasha/sounds").setMethodCallHandler { call, result ->
             if (call.method != "pick") return@setMethodCallHandler result.notImplemented()

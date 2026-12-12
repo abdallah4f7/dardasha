@@ -18,6 +18,7 @@ import '../models.dart';
 import '../services/api.dart';
 import '../services/calls.dart';
 import '../services/emojis.dart';
+import '../services/games.dart';
 import '../services/presence.dart';
 import '../services/push.dart';
 import '../widgets/avatar.dart';
@@ -99,6 +100,7 @@ class _ChatPageState extends State<ChatPage> {
   Timer? _typingTicker;
 
   LastSeen? _seen;
+  Activity? _game;
   Timer? _seenTimer;
 
   /// In a one-to-one chat: 'me' when I blocked them, 'them' when they blocked me.
@@ -164,6 +166,15 @@ class _ChatPageState extends State<ChatPage> {
           },
         )
         .subscribe();
+    // A real keyboard: Enter sends, Shift+Enter goes to a new line. Not while an
+    // input method is still composing a word, where Enter picks the word.
+    _focus.onKeyEvent = (node, event) {
+      final enter = event.logicalKey == LogicalKeyboardKey.enter || event.logicalKey == LogicalKeyboardKey.numpadEnter;
+      if (!enter || event is KeyUpEvent || HardwareKeyboard.instance.isShiftPressed) return KeyEventResult.ignored;
+      if (_text.value.composing.isValid && !_text.value.composing.isCollapsed) return KeyEventResult.ignored;
+      if (event is KeyDownEvent) _sendText();
+      return KeyEventResult.handled;
+    };
     // The keyboard and the emoji panel take turns.
     _focus.addListener(() {
       if (_focus.hasFocus && _emojis) setState(() => _emojis = false);
@@ -282,8 +293,13 @@ class _ChatPageState extends State<ChatPage> {
   Future<void> _loadSeen() async {
     final peer = _peer;
     if (peer == null || _block != null) return;
-    final seen = (await Peers.of([peer.id]))[peer.id];
-    if (mounted) setState(() => _seen = seen);
+    final (seen, games) = await (Peers.of([peer.id]), Games.of([peer.id])).wait;
+    if (mounted) {
+      setState(() {
+        _seen = seen[peer.id];
+        _game = games[peer.id];
+      });
+    }
   }
 
   Future<void> _toggleBlock() async {
@@ -327,8 +343,18 @@ class _ChatPageState extends State<ChatPage> {
         style: style,
       );
     }
+    if (_block != null) return null;
+    final game = _game;
+    if (game != null) {
+      return Text(
+        playingLabel(l, game),
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+        style: style?.copyWith(color: Theme.of(context).colorScheme.primary),
+      );
+    }
     final seen = _seen;
-    if (seen == null || _block != null) return null;
+    if (seen == null) return null;
     if (seen.online) return Text(l.t('online'), style: style);
     final now = DateTime.now();
     final time = formatTime(context, seen.at);

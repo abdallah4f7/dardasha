@@ -6,6 +6,8 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 import '../l10n.dart';
 import '../models.dart';
 import '../services/api.dart';
+import '../services/games.dart';
+import '../services/incoming_share.dart';
 import '../services/presence.dart';
 import '../services/updater.dart';
 import '../widgets/avatar.dart';
@@ -37,6 +39,9 @@ class _HomePageState extends State<HomePage> {
 
   /// People in my one-to-one chats who are online now.
   Set<String> _online = {};
+
+  /// What people in my one-to-one chats are playing.
+  Map<String, Activity> _games = {};
   RealtimeChannel? _channel;
   Timer? _debounce;
   Timer? _statusTimer;
@@ -52,6 +57,7 @@ class _HomePageState extends State<HomePage> {
     });
     WidgetsBinding.instance.addPostFrameCallback((_) {
       Updater.check(context);
+      IncomingShare.check(); // something shared from another app before signing in
       _showModerationNotice();
     });
     _channel = db
@@ -119,14 +125,16 @@ class _HomePageState extends State<HomePage> {
   }
 
   Future<void> _loadOnline() async {
-    final seen = await Peers.of(_peers.values.map((p) => p.id));
+    final ids = _peers.values.map((p) => p.id);
+    final (seen, games) = await (Peers.of(ids), Games.of(ids)).wait;
     if (!mounted) return;
-    setState(
-      () => _online = {
+    setState(() {
+      _online = {
         for (final e in seen.entries)
           if (e.value.online) e.key,
-      },
-    );
+      };
+      _games = games;
+    });
   }
 
   /// Quiet on failure: the chats are what matter, and it tries again soon.
@@ -312,8 +320,21 @@ class _HomePageState extends State<HomePage> {
                               group: c.isGroup && c.avatarUrl == null,
                             ),
                           ),
-                          title: Text(
-                            title,
+                          title: Text.rich(
+                            TextSpan(
+                              text: title,
+                              children: [
+                                if (!c.isGroup && _games[peer?.id] != null)
+                                  TextSpan(
+                                    text: '  🎮 ${_games[peer?.id]!.game}',
+                                    style: TextStyle(
+                                      fontSize: 12,
+                                      fontWeight: FontWeight.normal,
+                                      color: Theme.of(context).colorScheme.primary,
+                                    ),
+                                  ),
+                              ],
+                            ),
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                             style: const TextStyle(fontWeight: FontWeight.w600),

@@ -319,6 +319,9 @@ class CallSession extends ChangeNotifier {
 
   /// Who rang us, and who they said was in the call then.
   Profile? _inviter;
+
+  /// Who is ringing us, for their own ringtone.
+  String? get caller => _inviter?.id ?? peers.keys.firstOrNull;
   List<Profile> _roster = [];
   List<Profile> _pendingInvites = [];
 
