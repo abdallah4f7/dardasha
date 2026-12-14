@@ -147,7 +147,8 @@ object CameraFx : LocalVideoTrack.ExternalVideoFrameProcessing {
         if (b == 0f && g == 0f && !blur && f == "none") return frame
         return try {
             process(frame, b, g, blur, f)
-        } catch (_: Throwable) {
+        } catch (e: Throwable) {
+            android.util.Log.w("CameraFx", "effect failed", e)
             frame // a call with the plain picture beats a call that dies
         }
     }

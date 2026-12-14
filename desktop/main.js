@@ -3,9 +3,9 @@ const { app, BrowserWindow, desktopCapturer, session, shell } = require('electro
 const path = require('path');
 const { watchGames } = require('./games');
 
-const APP_URL = 'https://abdallah4f7.github.io/dardasha/app/';
+const APP_URL = 'https://abdallah4f7.github.io/mirsal/app/';
 // Popups that belong to the app or its sign-in stay in the app; other links go to the browser.
-const INSIDE = [/^https:\/\/abdallah4f7\.github\.io\/dardasha\//, /^https:\/\/[^/]*\.(google|supabase)\.[a-z.]+\//];
+const INSIDE = [/^https:\/\/abdallah4f7\.github\.io\/mirsal\//, /^https:\/\/[^/]*\.(google|supabase)\.[a-z.]+\//];
 
 let win;
 

@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>مرسال · Mirsal</title>
 <meta name="description" content="تطبيق مرسال: رسائل، مكالمات، ملصقات وقروبات">
-<link rel="icon" href="icon.png">
+<link rel="icon" href="icon.png?v=2">
 <style>
   :root {
     --bg: #f6f7fb; --card: #ffffff; --text: #151829; --muted: #5d6275;
@@ -45,14 +45,14 @@
 </head>
 <body data-lang="ar">
 <main>
-  <img class="logo" src="icon.png" alt="">
+  <img class="logo" src="icon.png?v=2" alt="">
   <h1><span class="ar">مرسال</span><span class="en">Mirsal</span></h1>
   <p class="tag">
     <span class="ar">رسائل، مكالمات صوت وفيديو، ملصقات وقروبات</span>
     <span class="en">Messages, voice &amp; video calls, stickers and groups</span>
   </p>
 
-  <a class="btn" id="get" href="https://github.com/abdallah4f7/dardasha/releases/latest/download/Dardasha.apk">
+  <a class="btn" id="get" href="https://github.com/abdallah4f7/mirsal/releases/latest/download/Dardasha.apk">
     <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 16l-5-5h3V4h4v7h3l-5 5zm-7 2h14v2H5v-2z"/></svg>
     <span class="ar">تحميل</span><span class="en">Download</span>
   </a>
@@ -62,16 +62,16 @@
   <section class="card" id="iphone">
     <h2><span class="ar">للآيفون</span><span class="en">On iPhone</span></h2>
     <ol class="ar">
-      <li>افتح <a href="app/">abdallah4f7.github.io/dardasha/app</a> من <b>Safari</b>.</li>
+      <li>افتح <a href="app/">abdallah4f7.github.io/mirsal/app</a> من <b>Safari</b>.</li>
       <li>اضغط زر المشاركة <b>⬆︎</b> تحت الشاشة.</li>
       <li>اختر «إضافة إلى الشاشة الرئيسية» ثم «إضافة».</li>
       <li>افتح «مرسال» من الشاشة الرئيسية مثل أي تطبيق.</li>
     </ol>
     <ol class="en">
-      <li>Open <a href="app/">abdallah4f7.github.io/dardasha/app</a> in <b>Safari</b>.</li>
+      <li>Open <a href="app/">abdallah4f7.github.io/mirsal/app</a> in <b>Safari</b>.</li>
       <li>Tap the Share button <b>⬆︎</b> at the bottom.</li>
       <li>Choose “Add to Home Screen”, then “Add”.</li>
-      <li>Open “Chat” from your Home Screen like any app.</li>
+      <li>Open “Mirsal” from your Home Screen like any app.</li>
     </ol>
   </section>
 
@@ -137,7 +137,7 @@
   } else {
     document.getElementById('iphone').style.display = 'none';
   }
-  fetch('https://api.github.com/repos/abdallah4f7/dardasha/releases/latest')
+  fetch('https://api.github.com/repos/abdallah4f7/mirsal/releases/latest')
     .then(r => r.json())
     .then(r => { if (r.tag_name) document.querySelectorAll('.ver').forEach(e => e.textContent = r.tag_name.replace(/^v/, '')); })
     .catch(() => {});

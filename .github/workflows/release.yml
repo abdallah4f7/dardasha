@@ -119,7 +119,7 @@ jobs:
           set -euo pipefail
           test "$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)" = "v$VERSION"
           for i in $(seq 1 30); do
-            if curl -s "https://abdallah4f7.github.io/dardasha/app/version.json?t=$(date +%s)" | grep -q "\"version\":\"$VERSION\""; then
+            if curl -s "https://abdallah4f7.github.io/mirsal/app/version.json?t=$(date +%s)" | grep -q "\"version\":\"$VERSION\""; then
               echo "Web app is on $VERSION"; exit 0
             fi
             sleep 20

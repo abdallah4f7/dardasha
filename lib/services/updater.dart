@@ -14,7 +14,7 @@ import '../widgets/common.dart';
 /// New versions are published as GitHub releases with the APK attached.
 /// On launch, offer the latest one if it is newer than this build.
 class Updater {
-  static const _latest = 'https://api.github.com/repos/abdallah4f7/dardasha/releases/latest';
+  static const _latest = 'https://api.github.com/repos/abdallah4f7/mirsal/releases/latest';
   static bool _checked = false;
 
   static Future<void> check(BuildContext context) async {
