@@ -10,6 +10,7 @@ import 'package:share_plus/share_plus.dart';
 import '../l10n.dart';
 import '../models.dart';
 import '../services/api.dart';
+import '../services/emojis.dart';
 import 'avatar.dart';
 import 'common.dart';
 
@@ -66,7 +67,11 @@ Future<void> shareMessage(BuildContext context, Message m) async {
                   onTap: () => Navigator.pop(c, 'app'),
                 ),
                 for (final t in targets)
-                  _Choice(label: t.label, icon: Image.memory(t.icon, width: 48, height: 48), onTap: () => Navigator.pop(c, t)),
+                  _Choice(
+                    label: t.label,
+                    icon: Image.memory(t.icon, width: 48, height: 48),
+                    onTap: () => Navigator.pop(c, t),
+                  ),
                 _Choice(
                   label: l.t('more'),
                   icon: CircleAvatar(
@@ -86,7 +91,7 @@ Future<void> shareMessage(BuildContext context, Message m) async {
   if (picked == null || !context.mounted) return;
 
   if (picked == 'app') {
-    final sent = await Navigator.of(context).push<bool>(MaterialPageRoute(builder: (_) => ForwardPage(message: m)));
+    final sent = await Navigator.of(context).push<bool>(MaterialPageRoute(builder: (_) => ForwardPage(messages: [m])));
     if (sent == true && context.mounted) toast(context, l.t('sent'));
     return;
   }
@@ -107,11 +112,78 @@ Future<void> shareMessage(BuildContext context, Message m) async {
     });
   } else {
     await SharePlus.instance.share(
-      path != null
-          ? ShareParams(files: [XFile(path, mimeType: mime)])
-          : ShareParams(text: text ?? m.mediaUrl),
+      path != null ? ShareParams(files: [XFile(path, mimeType: mime)]) : ShareParams(text: text ?? m.mediaUrl),
     );
   }
+}
+
+/// Several messages at once: into chats here, or out to other apps (their words and files together).
+Future<void> shareMessages(BuildContext context, List<Message> ms) async {
+  if (ms.length == 1) return shareMessage(context, ms.first);
+  final l = L.of(context);
+  final picked = await showModalBottomSheet<String>(
+    context: context,
+    showDragHandle: true,
+    builder: (c) => SafeArea(
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(8, 0, 8, 16),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(12, 0, 12, 16),
+              child: Text(l.t('share'), style: Theme.of(c).textTheme.titleLarge),
+            ),
+            Row(
+              children: [
+                Expanded(
+                  child: _Choice(
+                    label: l.t('appName'),
+                    icon: Image.asset('assets/icon/icon.png', width: 48, height: 48),
+                    onTap: () => Navigator.pop(c, 'app'),
+                  ),
+                ),
+                Expanded(
+                  child: _Choice(
+                    label: l.t('more'),
+                    icon: CircleAvatar(
+                      radius: 24,
+                      backgroundColor: Theme.of(c).colorScheme.surfaceContainerHighest,
+                      child: const Icon(Icons.more_horiz),
+                    ),
+                    onTap: () => Navigator.pop(c, 'more'),
+                  ),
+                ),
+                const Spacer(flex: 2),
+              ],
+            ),
+          ],
+        ),
+      ),
+    ),
+  );
+  if (picked == null || !context.mounted) return;
+  if (picked == 'app') {
+    final sent = await Navigator.of(context).push<bool>(MaterialPageRoute(builder: (_) => ForwardPage(messages: ms)));
+    if (sent == true && context.mounted) toast(context, l.t('sent'));
+    return;
+  }
+  final words = [
+    for (final m in ms)
+      if (m.type == 'text' || m.type == 'poll') CustomEmojis.plain(m.content ?? ''),
+  ].join('\n\n');
+  final files = <XFile>[];
+  final links = <String>[];
+  for (final m in ms.where((m) => m.mediaUrl != null)) {
+    if (kIsWeb) {
+      links.add(m.mediaUrl!);
+    } else {
+      files.add(XFile(await _download(m), mimeType: _mime(m)));
+    }
+  }
+  final text = [if (words.isNotEmpty) words, ...links].join('\n\n');
+  await SharePlus.instance.share(ShareParams(files: files.isEmpty ? null : files, text: text.isEmpty ? null : text));
 }
 
 Future<String> _download(Message m) async {
@@ -160,11 +232,11 @@ class _Choice extends StatelessWidget {
   }
 }
 
-/// Pick a chat to forward [message] into.
+/// Pick a chat to forward [messages] into, oldest first.
 class ForwardPage extends StatefulWidget {
-  const ForwardPage({super.key, required this.message});
+  const ForwardPage({super.key, required this.messages});
 
-  final Message message;
+  final List<Message> messages;
 
   @override
   State<ForwardPage> createState() => _ForwardPageState();
@@ -200,7 +272,9 @@ class _ForwardPageState extends State<ForwardPage> {
   Future<void> _send(Conversation c) async {
     setState(() => _sending = true);
     try {
-      await Api.forward(widget.message, c.id);
+      for (final m in widget.messages) {
+        await Api.forward(m, c.id);
+      }
       if (mounted) Navigator.pop(context, true);
     } catch (e) {
       if (mounted) {

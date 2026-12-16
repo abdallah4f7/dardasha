@@ -22,6 +22,7 @@ import 'services/incoming_share.dart';
 import 'services/presence.dart';
 import 'services/push.dart';
 import 'services/settings.dart';
+import 'services/web_alerts.dart';
 
 final navigatorKey = GlobalKey<NavigatorState>();
 
@@ -182,6 +183,7 @@ class _AuthGateState extends State<AuthGate> {
     if (user == null) {
       CallService.instance.stop();
       Peers.instance.stop();
+      WebAlerts.stop();
       setState(() => _stage = _Stage.auth);
       return;
     }
@@ -211,6 +213,7 @@ class _AuthGateState extends State<AuthGate> {
     } else if (profile != null || failed) {
       CallService.instance.start();
       Peers.instance.start();
+      WebAlerts.start(navigatorKey);
       Games.load();
       Push.register();
       setState(() => _stage = _Stage.home);

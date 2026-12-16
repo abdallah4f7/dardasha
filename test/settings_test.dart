@@ -116,4 +116,30 @@ void main() {
     await tester.scrollUntilVisible(find.text('حذف الحساب'), 200);
     expect(find.text('حذف الحساب'), findsOneWidget);
   });
+
+  testWidgets('the ringtone list keeps Save in sight on a small phone', (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    await Settings.load();
+    tester.view.physicalSize = const Size(360, 640);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(
+      const MaterialApp(
+        locale: Locale('ar'),
+        supportedLocales: [Locale('ar'), Locale('en')],
+        localizationsDelegates: [
+          GlobalMaterialLocalizations.delegate,
+          GlobalWidgetsLocalizations.delegate,
+          GlobalCupertinoLocalizations.delegate,
+        ],
+        home: SettingsPage(),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('نغمة الاتصال'));
+    await tester.pumpAndSettle();
+    final save = find.widgetWithText(FilledButton, 'حفظ');
+    expect(save.hitTestable(), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
 }

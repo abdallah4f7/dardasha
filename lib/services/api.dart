@@ -111,10 +111,8 @@ class Api {
   static Future<void> deleteGroup(String conversationId) => db.from('conversations').delete().eq('id', conversationId);
 
   /// Any member may rename the group or change its photo.
-  static Future<void> updateGroup(String conversationId, {String? name, String? avatarUrl}) => db
-      .from('conversations')
-      .update({'name': ?name, 'avatar_url': ?avatarUrl})
-      .eq('id', conversationId);
+  static Future<void> updateGroup(String conversationId, {String? name, String? avatarUrl}) =>
+      db.from('conversations').update({'name': ?name, 'avatar_url': ?avatarUrl}).eq('id', conversationId);
 
   static Future<void> leave(String conversationId) =>
       db.from('conversation_members').delete().eq('conversation_id', conversationId).eq('user_id', myId);
@@ -152,6 +150,19 @@ class Api {
     if (type != 'call') Push.notify({'type': 'message', 'message_id': row['id']});
     return row;
   }
+
+  /// A poll: the question as the message, the answers in its meta.
+  static Future<void> sendPoll(
+    String conversationId,
+    String question,
+    List<String> options, {
+    bool multi = false,
+    Map<String, dynamic> meta = const {},
+  }) => send(conversationId, type: 'poll', content: question, meta: {...meta, 'options': options, 'multi': multi});
+
+  /// My answers to a poll, in place of my earlier ones; none takes my vote back.
+  static Future<void> vote(String messageId, List<int> choices) =>
+      db.rpc('vote', params: {'msg': messageId, 'choices': choices});
 
   /// Sends a text message, then attaches a preview card if it contains a link.
   static Future<void> sendText(String conversationId, String text, {Map<String, dynamic> meta = const {}}) async {

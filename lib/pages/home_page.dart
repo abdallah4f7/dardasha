@@ -39,6 +39,7 @@ class _HomePageState extends State<HomePage> {
 
   /// People in my one-to-one chats who are online now.
   Set<String> _online = {};
+  Set<String> _away = {};
 
   /// What people in my one-to-one chats are playing.
   Map<String, Activity> _games = {};
@@ -132,6 +133,10 @@ class _HomePageState extends State<HomePage> {
       _online = {
         for (final e in seen.entries)
           if (e.value.online) e.key,
+      };
+      _away = {
+        for (final e in seen.entries)
+          if (e.value.away) e.key,
       };
       _games = games;
     });
@@ -313,6 +318,7 @@ class _HomePageState extends State<HomePage> {
                           contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
                           leading: OnlineDot(
                             online: !c.isGroup && _online.contains(peer?.id),
+                            away: _away.contains(peer?.id),
                             child: Avatar(
                               name: title,
                               url: c.isGroup ? c.avatarUrl : peer?.avatarUrl,

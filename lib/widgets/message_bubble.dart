@@ -16,6 +16,7 @@ import '../services/emojis.dart';
 import '../services/link_preview.dart';
 import '../services/presence.dart';
 import 'common.dart';
+import 'poll.dart';
 import 'report_sheet.dart';
 import 'share_sheet.dart';
 
@@ -70,6 +71,11 @@ class MessageBubble extends StatelessWidget {
     this.onSenderTap,
     this.canDeleteAny = false,
     this.receipt,
+    this.votes = const [],
+    this.people = const {},
+    this.onSelect,
+    this.selecting = false,
+    this.selected = false,
   });
 
   final Message message;
@@ -88,6 +94,16 @@ class MessageBubble extends StatelessWidget {
 
   /// The group's owner may delete anyone's message.
   final bool canDeleteAny;
+
+  /// For a poll: everyone's votes, and the chat's members to name them.
+  final List<Vote> votes;
+  final Map<String, Profile> people;
+
+  /// Picks this message for something done to several at once. A tap or long press
+  /// beside the bubble starts it; while [selecting], a tap anywhere on it toggles it.
+  final VoidCallback? onSelect;
+  final bool selecting;
+  final bool selected;
 
   bool get _bare => message.type == 'sticker';
 
@@ -122,6 +138,12 @@ class MessageBubble extends StatelessWidget {
                     ),
                   ],
                 ),
+              ),
+            if (onSelect != null)
+              ListTile(
+                leading: const Icon(Icons.checklist_rounded),
+                title: Text(l.t('select')),
+                onTap: () => Navigator.pop(c, 'select'),
               ),
             if (m.type != 'call')
               ListTile(
@@ -201,6 +223,8 @@ class MessageBubble extends StatelessWidget {
     }
     try {
       switch (action) {
+        case 'select':
+          onSelect?.call();
         case 'reply':
           onReply(m);
         case 'edit':
@@ -273,74 +297,92 @@ class MessageBubble extends StatelessWidget {
       'sticker' => _StickerContent(message: message),
       'call' => _CallContent(message: message, color: fg),
       'file' => _FileContent(message: message, color: fg),
+      'poll' => PollContent(message: message, votes: votes, color: fg, people: people),
       _ => _TextContent(message: message, color: fg, mine: mine),
     };
 
     final padded = message.type == 'image' || message.type == 'video' || _bare;
 
-    return Padding(
+    final bubble = Padding(
       padding: EdgeInsets.only(top: compact ? 2 : 8),
       child: Align(
         alignment: mine ? AlignmentDirectional.centerEnd : AlignmentDirectional.centerStart,
         child: ConstrainedBox(
           constraints: BoxConstraints(maxWidth: maxW),
           child: GestureDetector(
-            onLongPress: () => _menu(context),
-            onSecondaryTap: () => _menu(context), // right-click in the browser
-            child: Column(
-              crossAxisAlignment: mine ? CrossAxisAlignment.end : CrossAxisAlignment.start,
-              children: [
-                if (senderName != null)
-                  GestureDetector(
-                    onTap: onSenderTap,
-                    child: Padding(
-                      padding: const EdgeInsetsDirectional.only(start: 12, bottom: 2),
-                      child: Text(
-                        senderName!,
-                        style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: scheme.primary),
+            // Taps on the bubble are its own (so they don't select it), except while selecting.
+            onTap: onSelect == null ? null : (selecting ? onSelect : () {}),
+            onLongPress: selecting ? onSelect : () => _menu(context),
+            onSecondaryTap: selecting ? onSelect : () => _menu(context), // right-click in the browser
+            child: AbsorbPointer(
+              absorbing: selecting,
+              child: Column(
+                crossAxisAlignment: mine ? CrossAxisAlignment.end : CrossAxisAlignment.start,
+                children: [
+                  if (senderName != null)
+                    GestureDetector(
+                      onTap: onSenderTap,
+                      child: Padding(
+                        padding: const EdgeInsetsDirectional.only(start: 12, bottom: 2),
+                        child: Text(
+                          senderName!,
+                          style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: scheme.primary),
+                        ),
                       ),
                     ),
-                  ),
-                Container(
-                  decoration: _bare
-                      ? null
-                      : BoxDecoration(
-                          color: bg,
-                          borderRadius: BorderRadius.only(
-                            topLeft: r,
-                            topRight: r,
-                            bottomLeft: tailOnRight ? r : tail,
-                            bottomRight: tailOnRight ? tail : r,
+                  Container(
+                    decoration: _bare
+                        ? null
+                        : BoxDecoration(
+                            color: bg,
+                            borderRadius: BorderRadius.only(
+                              topLeft: r,
+                              topRight: r,
+                              bottomLeft: tailOnRight ? r : tail,
+                              bottomRight: tailOnRight ? tail : r,
+                            ),
                           ),
+                    clipBehavior: _bare ? Clip.none : Clip.antiAlias, // stickers have no bubble to clip to
+                    padding: padded ? const EdgeInsets.all(3) : const EdgeInsets.fromLTRB(12, 8, 12, 6),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.end,
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        if (message.meta['reply'] is Map)
+                          _ReplyQuote(
+                            reply: Map<String, dynamic>.from(message.meta['reply'] as Map),
+                            mine: mine && !_bare,
+                          ),
+                        body,
+                        Padding(
+                          padding: padded ? const EdgeInsets.fromLTRB(6, 2, 6, 2) : const EdgeInsets.only(top: 2),
+                          child: time,
                         ),
-                  clipBehavior: _bare ? Clip.none : Clip.antiAlias, // stickers have no bubble to clip to
-                  padding: padded ? const EdgeInsets.all(3) : const EdgeInsets.fromLTRB(12, 8, 12, 6),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.end,
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      if (message.meta['reply'] is Map)
-                        _ReplyQuote(
-                          reply: Map<String, dynamic>.from(message.meta['reply'] as Map),
-                          mine: mine && !_bare,
-                        ),
-                      body,
-                      Padding(
-                        padding: padded ? const EdgeInsets.fromLTRB(6, 2, 6, 2) : const EdgeInsets.only(top: 2),
-                        child: time,
-                      ),
-                    ],
+                      ],
+                    ),
                   ),
-                ),
-                if (reactions.isNotEmpty)
-                  Transform.translate(
-                    offset: const Offset(0, -4),
-                    child: _ReactionBar(reactions: reactions, mine: _myReaction, onTap: onReact),
-                  ),
-              ],
+                  if (reactions.isNotEmpty)
+                    Transform.translate(
+                      offset: const Offset(0, -4),
+                      child: _ReactionBar(reactions: reactions, mine: _myReaction, onTap: onReact),
+                    ),
+                ],
+              ),
             ),
           ),
         ),
+      ),
+    );
+    if (onSelect == null) return bubble;
+    // The space beside the bubble, across the whole row.
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onTap: onSelect,
+      onLongPress: onSelect,
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 120),
+        color: selected ? scheme.primary.withValues(alpha: .16) : Colors.transparent,
+        child: bubble,
       ),
     );
   }

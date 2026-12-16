@@ -91,5 +91,6 @@ String lastMessageLabel(L l, String? type, String? text) => switch (type) {
   'sticker' => '✨ ${l.t('sticker')}',
   'call' => '📞 ${l.t('callMsg')}',
   'file' => '📎 ${text ?? l.t('file')}',
+  'poll' => '📊 ${text ?? l.t('poll')}',
   _ => CustomEmojis.plain(text ?? ''),
 };

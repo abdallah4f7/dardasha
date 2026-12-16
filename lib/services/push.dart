@@ -16,6 +16,7 @@ import '../pages/friends_page.dart';
 import '../pages/reports_page.dart';
 import 'api.dart';
 import 'calls.dart';
+import 'presence.dart';
 import 'settings.dart';
 
 const _callNotificationId = 7;
@@ -236,7 +237,8 @@ class Push {
     final n = m.notification;
     if (n == null) return; // calls: the app is open, the call screen shows itself
     final convId = d['conversation_id'] as String?;
-    if (convId != null && convId == openConversation) return;
+    // The chat on screen makes its own small sound, unless its reader is away.
+    if (convId != null && convId == openConversation && Peers.instance.active) return;
     final tone = Settings.toneFor(d['sender_id'] as String?);
     await _local.show(
       id: 0,
@@ -328,6 +330,9 @@ class Push {
       return {};
     }
   }
+
+  /// Opens what a notification is about, for notifications shown outside Firebase.
+  static void openChat(Map<String, dynamic> d) => _open(d);
 
   static void _open(Map<String, dynamic> d, {String? action}) {
     final nav = _navigatorKey.currentState;

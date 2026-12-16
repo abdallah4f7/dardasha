@@ -1,31 +1,48 @@
 import 'dart:async';
 
+import 'package:flutter/gestures.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 
 import 'api.dart';
+import 'calls.dart';
 
 /// Someone's online state, as far as they and the viewer allow it.
 class LastSeen {
-  const LastSeen(this.online, this.at);
+  const LastSeen(this.online, this.at, {this.away = false});
 
   final bool online;
+
+  /// Online but hasn't touched the app for a while.
+  final bool away;
   final DateTime at;
 }
+
+/// What this device tells others about me.
+enum _Here { online, away, gone }
 
 /// How far one of my messages got: on the server, on their phone, read.
 enum Receipt { sent, delivered, read }
 
 /// This device's part in ticks, online / last seen and blocking: says it is here
-/// while the app is open, marks chats delivered and read, and keeps who I blocked.
+/// while the app is open and used, away after [awayAfter] without a touch or key,
+/// gone after [goneAfter]; marks chats delivered and read, and keeps who I blocked.
 class Peers with WidgetsBindingObserver {
   Peers._();
 
   static final instance = Peers._();
 
   static const _beatEvery = Duration(minutes: 1);
+  static const awayAfter = Duration(minutes: 5);
+  static const goneAfter = Duration(minutes: 10);
 
   Timer? _beat;
+  Timer? _idle;
   bool _running = false;
+
+  /// The last touch, click, scroll or key.
+  DateTime _lastActive = DateTime.now();
+  _Here _said = _Here.online;
 
   /// People I blocked.
   static Set<String> blocked = {};
@@ -40,11 +57,18 @@ class Peers with WidgetsBindingObserver {
     if (!_running) {
       _running = true;
       WidgetsBinding.instance.addObserver(this);
+      GestureBinding.instance.pointerRouter.addGlobalRoute(_onPointer);
+      HardwareKeyboard.instance.addHandler(_onKey);
       _beat = Timer.periodic(_beatEvery, (_) {
-        if (WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed) _here(true);
+        if (_open && _said != _Here.gone) _say(_now(), force: true);
+      });
+      // Checked more often than the beat, so away and gone come on time.
+      _idle = Timer.periodic(const Duration(seconds: 20), (_) {
+        if (_open) _say(_now());
       });
     }
-    _here(true);
+    _lastActive = DateTime.now();
+    _say(_Here.online, force: true);
     markDelivered();
     try {
       final (me, blocks) = await (
@@ -62,8 +86,12 @@ class Peers with WidgetsBindingObserver {
     if (!_running) return;
     _running = false;
     WidgetsBinding.instance.removeObserver(this);
+    GestureBinding.instance.pointerRouter.removeGlobalRoute(_onPointer);
+    HardwareKeyboard.instance.removeHandler(_onKey);
     _beat?.cancel();
     _beat = null;
+    _idle?.cancel();
+    _idle = null;
     blocked = {};
   }
 
@@ -71,16 +99,63 @@ class Peers with WidgetsBindingObserver {
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (db.auth.currentUser == null) return;
     if (state == AppLifecycleState.resumed) {
-      _here(true);
+      _active();
       markDelivered();
     } else if (state == AppLifecycleState.paused || state == AppLifecycleState.detached) {
-      _here(false);
+      _send(_Here.gone);
     }
   }
 
-  void _here(bool here) {
+  bool get _open => WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed;
+
+  /// The app is in front and being used: not away, not gone.
+  bool get active => _open && _said == _Here.online;
+
+  void _onPointer(PointerEvent _) => _active();
+
+  bool _onKey(KeyEvent _) {
+    _active();
+    return false; // only noticed, never used up
+  }
+
+  void _active() {
+    _lastActive = DateTime.now();
+    if (_said != _Here.online) _say(_Here.online);
+  }
+
+  /// What to say now: a call in progress counts as using the app.
+  _Here _now() {
+    if (CallService.instance.active != null) _lastActive = DateTime.now();
+    final idle = DateTime.now().difference(_lastActive);
+    return idle >= goneAfter
+        ? _Here.gone
+        : idle >= awayAfter
+        ? _Here.away
+        : _Here.online;
+  }
+
+  void _say(_Here h, {bool force = false}) {
+    if (h == _said && !force) return;
+    _send(h);
+  }
+
+  void _send(_Here h) {
+    if (h != _said) {
+      _said = h;
+      changed.value++; // an open chat reads what arrived once its reader is back
+    }
     if (db.auth.currentUser == null) return;
-    db.rpc('touch', params: {'here': here}).then((_) {}, onError: (_) {});
+    db
+        .rpc(
+          'touch',
+          params: {
+            'here': h != _Here.gone,
+            'away': h == _Here.away,
+            // Gone for being idle: last seen is the last thing they did.
+            if (h == _Here.gone && _open) 'idle_since': _lastActive.toUtc().toIso8601String(),
+          },
+        )
+        .then((_) {}, onError: (_) {});
   }
 
   /// Before signing out, so the account doesn't look online for two more minutes.
@@ -109,7 +184,11 @@ class Peers with WidgetsBindingObserver {
       final rows = await db.rpc('presence_of', params: {'ids': list}) as List;
       return {
         for (final r in rows.cast<Map>())
-          r['user_id'] as String: LastSeen(r['online'] == true, DateTime.parse(r['seen_at'] as String).toLocal()),
+          r['user_id'] as String: LastSeen(
+            r['online'] == true,
+            DateTime.parse(r['seen_at'] as String).toLocal(),
+            away: r['away'] == true,
+          ),
       };
     } catch (_) {
       return {};

@@ -131,6 +131,7 @@ function preview(lang: Lang, type: string, content: string | null) {
   // Custom emojis travel as ⟦e:…⟧; a notification can only show text.
   if (type === 'text') return (content ?? '').replace(/⟦e:[^⟧]+⟧/g, '🖼️').slice(0, 200);
   if (type === 'file') return `📎 ${content ?? ''}`.trim();
+  if (type === 'poll') return `📊 ${content ?? ''}`.trim();
   if (type === 'sticker') return `${content ?? ''} ${labels[lang].sticker}`.trim();
   return labels[lang][type as 'image' | 'video' | 'voice'] ?? '';
 }

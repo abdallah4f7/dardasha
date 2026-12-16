@@ -94,37 +94,48 @@ class _SettingsPageState extends State<SettingsPage> {
     return showModalBottomSheet<T>(
       context: context,
       showDragHandle: true,
+      // The ringtones don't fit a half-height sheet: the list scrolls and Save stays in sight.
+      isScrollControlled: true,
+      constraints: BoxConstraints(maxHeight: MediaQuery.sizeOf(context).height * .8),
       builder: (c) => StatefulBuilder(
         builder: (c, setSheet) => SafeArea(
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
-              for (final t in choices)
-                ListTile(
-                  leading: Icon(t == picked ? Icons.radio_button_checked : Icons.radio_button_unchecked),
-                  title: Text(_toneName(l, t)),
-                  trailing: const Icon(Icons.play_arrow_rounded),
-                  onTap: () {
-                    setSheet(() => picked = t);
-                    _play(t);
-                  },
+              Flexible(
+                child: ListView(
+                  shrinkWrap: true,
+                  children: [
+                    for (final t in choices)
+                      ListTile(
+                        leading: Icon(t == picked ? Icons.radio_button_checked : Icons.radio_button_unchecked),
+                        title: Text(_toneName(l, t)),
+                        trailing: const Icon(Icons.play_arrow_rounded),
+                        onTap: () {
+                          setSheet(() => picked = t);
+                          _play(t);
+                        },
+                      ),
+                    if (Push.available)
+                      ListTile(
+                        leading: Icon(picked.uri != null ? Icons.radio_button_checked : Icons.library_music_outlined),
+                        title: Text(l.t(ring ? 'phoneRing' : 'phoneSound')),
+                        subtitle: picked.uri != null ? Text(picked.title ?? '') : null,
+                        onTap: () async {
+                          final r = await _sounds.invokeMapMethod<String, dynamic>('pick', {
+                            'current': picked.uri,
+                            'type': ring ? 'ringtone' : 'notification',
+                          });
+                          if (r == null) return;
+                          final uri = r['uri'] as String;
+                          final title = r['title'] as String? ?? '';
+                          setSheet(() => picked = (ring ? Ring.phone(uri, title) : Tone.phone(uri, title)) as T);
+                        },
+                      ),
+                  ],
                 ),
-              if (Push.available)
-                ListTile(
-                  leading: Icon(picked.uri != null ? Icons.radio_button_checked : Icons.library_music_outlined),
-                  title: Text(l.t(ring ? 'phoneRing' : 'phoneSound')),
-                  subtitle: picked.uri != null ? Text(picked.title ?? '') : null,
-                  onTap: () async {
-                    final r = await _sounds.invokeMapMethod<String, dynamic>('pick', {
-                      'current': picked.uri,
-                      'type': ring ? 'ringtone' : 'notification',
-                    });
-                    if (r == null) return;
-                    final uri = r['uri'] as String;
-                    final title = r['title'] as String? ?? '';
-                    setSheet(() => picked = (ring ? Ring.phone(uri, title) : Tone.phone(uri, title)) as T);
-                  },
-                ),
+              ),
+              const Divider(height: 1),
               Padding(
                 padding: const EdgeInsets.fromLTRB(16, 8, 16, 12),
                 child: SizedBox(

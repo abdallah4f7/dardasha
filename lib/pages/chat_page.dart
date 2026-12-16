@@ -17,15 +17,21 @@ import '../l10n.dart';
 import '../models.dart';
 import '../services/api.dart';
 import '../services/calls.dart';
+import '../services/download.dart';
 import '../services/emojis.dart';
 import '../services/games.dart';
 import '../services/presence.dart';
 import '../services/push.dart';
+import '../services/settings.dart';
 import '../widgets/avatar.dart';
 import '../widgets/block.dart';
 import '../widgets/common.dart';
 import '../widgets/emoji_panel.dart';
 import '../widgets/message_bubble.dart';
+import '../widgets/media_send.dart';
+import '../widgets/poll.dart';
+import '../widgets/report_sheet.dart';
+import '../widgets/share_sheet.dart';
 import '../widgets/sticker_panel.dart';
 import 'group_info_page.dart';
 import 'user_page.dart';
@@ -75,6 +81,19 @@ class _ChatPageState extends State<ChatPage> {
         return map;
       });
 
+  /// Every poll's votes in this chat, by message.
+  late final Stream<Map<String, List<Vote>>> _votes = db
+      .from('poll_votes')
+      .stream(primaryKey: ['message_id', 'user_id', 'option'])
+      .eq('conversation_id', widget.conversationId)
+      .map((rows) {
+        final map = <String, List<Vote>>{};
+        for (final r in rows) {
+          (map[r['message_id'] as String] ??= []).add((userId: r['user_id'] as String, option: r['option'] as int));
+        }
+        return map;
+      });
+
   /// When each member's phone last got this chat's messages, and when they last read it.
   late final Stream<Map<String, ({DateTime? delivered, DateTime? read})>> _marks = db
       .from('conversation_members')
@@ -91,6 +110,10 @@ class _ChatPageState extends State<ChatPage> {
 
   /// Newest message from someone else already marked read.
   DateTime? _readUpTo;
+
+  /// Newest message from someone else seen on screen: a newer one makes a small sound.
+  String? _newestIncoming;
+  AudioPlayer? _pop;
   late final AppLifecycleListener _life;
 
   /// Who is typing here, until when.
@@ -108,6 +131,9 @@ class _ChatPageState extends State<ChatPage> {
 
   Message? _replyTo;
   Message? _editing;
+
+  /// Messages picked to share, copy, save, report or delete together.
+  final Map<String, Message> _selected = {};
 
   // Shown right away, before the stream catches up. Deletes never reach a
   // filtered stream, so they also come from [_deletes].
@@ -184,6 +210,7 @@ class _ChatPageState extends State<ChatPage> {
       _sayTyping();
     });
     // Coming back to the app with the chat open reads what arrived meanwhile.
+    Peers.changed.addListener(_onPeers);
     _life = AppLifecycleListener(onResume: () => mounted ? setState(() {}) : null);
     if (!widget.isStatus) {
       _typingChannel = db
@@ -225,6 +252,8 @@ class _ChatPageState extends State<ChatPage> {
     _recTicker?.cancel();
     _recSub?.cancel();
     _preview?.dispose();
+    _pop?.dispose();
+    Peers.changed.removeListener(_onPeers);
     _recorder.dispose();
     _text.dispose();
     _focus.dispose();
@@ -355,7 +384,7 @@ class _ChatPageState extends State<ChatPage> {
     }
     final seen = _seen;
     if (seen == null) return null;
-    if (seen.online) return Text(l.t('online'), style: style);
+    if (seen.online) return Text(l.t(seen.away ? 'away' : 'online'), style: style);
     final now = DateTime.now();
     final time = formatTime(context, seen.at);
     final when = DateUtils.isSameDay(seen.at, now)
@@ -376,9 +405,37 @@ class _ChatPageState extends State<ChatPage> {
     if (widget.isStatus) return;
     final newest = msgs.where((m) => m.senderId != myId).firstOrNull;
     if (newest == null || (_readUpTo != null && !newest.createdAt.isAfter(_readUpTo!))) return;
-    if (WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed) return;
+    // Not while away: the chat may sit open with no one looking.
+    if (!Peers.instance.active) return;
     _readUpTo = newest.createdAt;
     Peers.markRead(widget.conversationId);
+  }
+
+  /// A soft pop when someone writes in the chat I'm looking at, as notifications
+  /// stay quiet for it. Not for what was already there when the chat opened.
+  void _soundForNew(List<Message> msgs) {
+    final newest = msgs.where((m) => m.senderId != myId && m.type != 'call').firstOrNull;
+    if (newest == null || newest.id == _newestIncoming) return;
+    final first = _newestIncoming == null;
+    _newestIncoming = newest.id;
+    if (first || widget.isStatus || !Settings.messages || !Peers.instance.active) return;
+    if (DateTime.now().difference(newest.createdAt) > const Duration(seconds: 30)) return;
+    final p = _pop ??= AudioPlayer();
+    () async {
+      try {
+        if (p.audioSource == null) {
+          await p.setAsset('assets/sounds/tone_pop.wav');
+          await p.setVolume(0.35);
+        }
+        await p.seek(Duration.zero);
+        await p.play();
+      } catch (_) {}
+    }();
+  }
+
+  /// Back from away: read what arrived meanwhile.
+  void _onPeers() {
+    if (mounted) setState(() {});
   }
 
   void _toggleEmojis() {
@@ -388,6 +445,105 @@ class _ChatPageState extends State<ChatPage> {
       _focus.unfocus();
       setState(() => _emojis = true);
     }
+  }
+
+  void _toggleSelect(Message m) {
+    setState(() {
+      if (_selected.remove(m.id) == null) _selected[m.id] = m;
+    });
+  }
+
+  /// The picked messages, oldest first, as they read in the chat.
+  List<Message> get _picked => _selected.values.toList()..sort((a, b) => a.createdAt.compareTo(b.createdAt));
+
+  Future<void> _onSelection(String action) async {
+    final l = L.of(context);
+    final ms = _picked;
+    try {
+      switch (action) {
+        case 'copy':
+          final text = [
+            for (final m in ms)
+              if (m.type == 'text' || m.type == 'poll') CustomEmojis.plain(m.content ?? ''),
+          ].join('\n');
+          await Clipboard.setData(ClipboardData(text: text));
+          if (mounted) toast(context, l.t('copied'));
+        case 'share':
+          await shareMessages(context, ms.where((m) => m.type != 'call').toList());
+        case 'download':
+          for (final m in ms.where(_isDownloadable)) {
+            if (!mounted) return;
+            await downloadMessage(context, m);
+          }
+        case 'report':
+          await reportMessages(context, ms.where((m) => m.senderId != myId && m.type != 'call').toList());
+        case 'delete':
+          final ok = await showDialog<bool>(
+            context: context,
+            builder: (c) => AlertDialog(
+              content: Text(l.t('deleteSelected').replaceAll('{n}', '${ms.length}')),
+              actions: [
+                TextButton(onPressed: () => Navigator.pop(c, false), child: Text(l.t('cancel'))),
+                TextButton(
+                  onPressed: () => Navigator.pop(c, true),
+                  child: Text(l.t('delete'), style: TextStyle(color: Theme.of(c).colorScheme.error)),
+                ),
+              ],
+            ),
+          );
+          if (ok != true) return;
+          for (final m in ms) {
+            _delete(m);
+          }
+      }
+      if (mounted) setState(() => _selected.clear());
+    } catch (e) {
+      if (mounted) showError(context, e);
+    }
+  }
+
+  static bool _isDownloadable(Message m) =>
+      m.mediaUrl != null && const {'image', 'video', 'voice', 'sticker', 'file'}.contains(m.type);
+
+  PreferredSizeWidget _selectionBar(L l) {
+    final ms = _selected.values;
+    final mineOnly = ms.every((m) => m.senderId == myId);
+    return AppBar(
+      leading: IconButton(
+        tooltip: l.t('cancel'),
+        icon: const Icon(Icons.close),
+        onPressed: () => setState(() => _selected.clear()),
+      ),
+      title: Text('${_selected.length}'),
+      actions: [
+        if (ms.any((m) => m.type == 'text' || m.type == 'poll'))
+          IconButton(tooltip: l.t('copy'), icon: const Icon(Icons.copy), onPressed: () => _onSelection('copy')),
+        if (ms.any((m) => m.type != 'call'))
+          IconButton(
+            tooltip: l.t('share'),
+            icon: const Icon(Icons.share_outlined),
+            onPressed: () => _onSelection('share'),
+          ),
+        if (ms.any(_isDownloadable))
+          IconButton(
+            tooltip: l.t('download'),
+            icon: const Icon(Icons.download_rounded),
+            onPressed: () => _onSelection('download'),
+          ),
+        if (ms.any((m) => m.senderId != myId && m.type != 'call'))
+          IconButton(
+            tooltip: l.t('reportMessage'),
+            icon: const Icon(Icons.flag_outlined),
+            onPressed: () => _onSelection('report'),
+          ),
+        if (mineOnly || _isOwner)
+          IconButton(
+            tooltip: l.t('deleteMessage'),
+            icon: const Icon(Icons.delete_outline),
+            onPressed: () => _onSelection('delete'),
+          ),
+      ],
+    );
   }
 
   void _delete(Message m) {
@@ -524,13 +680,8 @@ class _ChatPageState extends State<ChatPage> {
           children: [
             ListTile(
               leading: const Icon(Icons.photo_library),
-              title: Text(l.t('photo')),
-              onTap: () => Navigator.pop(c, 'photos'),
-            ),
-            ListTile(
-              leading: const Icon(Icons.video_library),
-              title: Text(l.t('video')),
-              onTap: () => Navigator.pop(c, 'video'),
+              title: Text(l.t('gallery')),
+              onTap: () => Navigator.pop(c, 'gallery'),
             ),
             ListTile(
               leading: const Icon(Icons.photo_camera),
@@ -547,24 +698,40 @@ class _ChatPageState extends State<ChatPage> {
               title: Text(l.t('file')),
               onTap: () => Navigator.pop(c, 'file'),
             ),
+            if (!widget.isStatus)
+              ListTile(
+                leading: const Icon(Icons.poll_outlined),
+                title: Text(l.t('poll')),
+                onTap: () => Navigator.pop(c, 'poll'),
+              ),
           ],
         ),
       ),
     );
     switch (choice) {
-      case 'photos':
-        final xs = await _picker.pickMultiImage(imageQuality: 80, maxWidth: 1920, maxHeight: 1920);
-        if (xs.isEmpty) return;
+      case 'gallery':
+        final xs = await _picker.pickMultipleMedia(imageQuality: 80, maxWidth: 1920, maxHeight: 1920);
+        if (xs.isEmpty || !mounted) return;
+        // Nothing goes until it is looked over: some taken out, more added, words written.
+        final picked = await Navigator.of(context).push<MediaToSend>(
+          MaterialPageRoute(
+            builder: (_) => MediaSendPage(files: xs, picker: _picker),
+          ),
+        );
+        if (picked == null) return;
         final reply = _takeReply();
-        for (final (i, x) in xs.indexed) {
-          await _sendImage(x, i == 0 ? reply : const {});
+        for (final (i, x) in picked.files.indexed) {
+          final r = i == 0 ? reply : const <String, dynamic>{};
+          await (isVideoFile(x) ? _sendVideo(x, r) : _sendImage(x, r));
+        }
+        if (picked.caption.isNotEmpty) {
+          await Api.sendText(widget.conversationId, picked.caption).catchError((Object e) {
+            if (mounted) showError(context, e);
+          });
         }
       case 'camera':
         final x = await _picker.pickImage(source: ImageSource.camera, imageQuality: 80, maxWidth: 1920);
         if (x != null) await _sendImage(x, _takeReply());
-      case 'video':
-        final x = await _picker.pickVideo(source: ImageSource.gallery, maxDuration: const Duration(minutes: 5));
-        if (x != null) await _sendVideo(x, _takeReply());
       case 'recordVideo':
         final x = await _picker.pickVideo(source: ImageSource.camera, maxDuration: const Duration(minutes: 3));
         if (x != null) await _sendVideo(x, _takeReply());
@@ -574,6 +741,15 @@ class _ChatPageState extends State<ChatPage> {
         final reply = _takeReply();
         for (final (i, f) in files.indexed) {
           await _sendFile(f, i == 0 ? reply : const {});
+        }
+      case 'poll':
+        if (!mounted) return;
+        final p = await Navigator.of(context).push<NewPoll>(MaterialPageRoute(builder: (_) => const NewPollPage()));
+        if (p == null) return;
+        try {
+          await Api.sendPoll(widget.conversationId, p.question, p.options, multi: p.multi, meta: _takeReply());
+        } catch (e) {
+          if (mounted) showError(context, e);
         }
     }
   }
@@ -716,74 +892,85 @@ class _ChatPageState extends State<ChatPage> {
     final l = L.of(context);
     final scheme = Theme.of(context).colorScheme;
     return PopScope(
-      canPop: !_emojis,
+      canPop: !_emojis && _selected.isEmpty,
       onPopInvokedWithResult: (popped, _) {
-        if (!popped) setState(() => _emojis = false);
+        if (!popped) {
+          setState(() {
+            if (_selected.isNotEmpty) {
+              _selected.clear();
+            } else {
+              _emojis = false;
+            }
+          });
+        }
       },
       child: Scaffold(
-        appBar: AppBar(
-          titleSpacing: 0,
-          title: InkWell(
-            onTap: widget.isGroup
-                ? _openGroupInfo
-                : _peer == null
-                ? null
-                : () => _openProfile(_peer!),
-            child: Row(
-              children: [
-                OnlineDot(
-                  online: _seen?.online == true,
-                  child: Avatar(
-                    name: _title,
-                    url: _avatarUrl ?? _peer?.avatarUrl,
-                    radius: 18,
-                    group: widget.isGroup && _avatarUrl == null,
-                  ),
-                ),
-                const SizedBox(width: 10),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
+        appBar: _selected.isNotEmpty
+            ? _selectionBar(l)
+            : AppBar(
+                titleSpacing: 0,
+                title: InkWell(
+                  onTap: widget.isGroup
+                      ? _openGroupInfo
+                      : _peer == null
+                      ? null
+                      : () => _openProfile(_peer!),
+                  child: Row(
                     children: [
-                      Text(
-                        _title.isEmpty ? (_peer?.displayName ?? '') : _title,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
+                      OnlineDot(
+                        online: _seen?.online == true,
+                        away: _seen?.away == true,
+                        child: Avatar(
+                          name: _title,
+                          url: _avatarUrl ?? _peer?.avatarUrl,
+                          radius: 18,
+                          group: widget.isGroup && _avatarUrl == null,
+                        ),
                       ),
-                      ?_subtitle(l),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              _title.isEmpty ? (_peer?.displayName ?? '') : _title,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                            ?_subtitle(l),
+                          ],
+                        ),
+                      ),
                     ],
                   ),
                 ),
-              ],
-            ),
-          ),
-          actions: [
-            if (!widget.isStatus) ...[
-              IconButton(
-                tooltip: l.t('videoCall'),
-                icon: const Icon(Icons.videocam_outlined),
-                onPressed: () => _call(true),
-              ),
-              IconButton(
-                tooltip: l.t('voiceCall'),
-                icon: const Icon(Icons.call_outlined),
-                onPressed: () => _call(false),
-              ),
-            ],
-            if (widget.isGroup) IconButton(icon: const Icon(Icons.info_outline), onPressed: _openGroupInfo),
-            if (!widget.isGroup && !widget.isStatus && _peer != null)
-              PopupMenuButton<String>(
-                onSelected: (v) => v == 'profile' ? _openProfile(_peer!) : _toggleBlock(),
-                itemBuilder: (_) => [
-                  PopupMenuItem(value: 'profile', child: Text(l.t('viewProfile'))),
-                  PopupMenuItem(
-                    value: 'block',
-                    child: Text(l.t(Peers.blocked.contains(_peer!.id) ? 'unblock' : 'block')),
-                  ),
+                actions: [
+                  if (!widget.isStatus) ...[
+                    IconButton(
+                      tooltip: l.t('videoCall'),
+                      icon: const Icon(Icons.videocam_outlined),
+                      onPressed: () => _call(true),
+                    ),
+                    IconButton(
+                      tooltip: l.t('voiceCall'),
+                      icon: const Icon(Icons.call_outlined),
+                      onPressed: () => _call(false),
+                    ),
+                  ],
+                  if (widget.isGroup) IconButton(icon: const Icon(Icons.info_outline), onPressed: _openGroupInfo),
+                  if (!widget.isGroup && !widget.isStatus && _peer != null)
+                    PopupMenuButton<String>(
+                      onSelected: (v) => v == 'profile' ? _openProfile(_peer!) : _toggleBlock(),
+                      itemBuilder: (_) => [
+                        PopupMenuItem(value: 'profile', child: Text(l.t('viewProfile'))),
+                        PopupMenuItem(
+                          value: 'block',
+                          child: Text(l.t(Peers.blocked.contains(_peer!.id) ? 'unblock' : 'block')),
+                        ),
+                      ],
+                    ),
                 ],
               ),
-          ],
-        ),
         body: Column(
           children: [
             if (widget.isStatus)
@@ -807,56 +994,66 @@ class _ChatPageState extends State<ChatPage> {
                       .toList();
                   if (msgs == null) return const Center(child: CircularProgressIndicator());
                   _markRead(msgs);
+                  _soundForNew(msgs);
                   return StreamBuilder<Map<String, List<Reaction>>>(
                     stream: _reactions,
                     builder: (context, rsnap) {
                       final reactions = rsnap.data ?? const {};
                       return StreamBuilder<Map<String, ({DateTime? delivered, DateTime? read})>>(
                         stream: _marks,
-                        builder: (context, msnap) {
-                          final others = (msnap.data ?? const {}).entries
-                              .where((e) => e.key != myId)
-                              .map((e) => e.value)
-                              .toList();
-                          return ListView.builder(
-                            reverse: true,
-                            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-                            itemCount: msgs.length,
-                            itemBuilder: (context, i) {
-                              final m = msgs[i];
-                              final older = i + 1 < msgs.length ? msgs[i + 1] : null;
-                              final newDay = older == null || !DateUtils.isSameDay(older.createdAt, m.createdAt);
-                              final sameSender = !newDay && older.senderId == m.senderId;
-                              final mine = m.senderId == myId;
-                              final sender = _members[m.senderId];
-                              return Column(
-                                children: [
-                                  if (newDay) _DateChip(date: m.createdAt),
-                                  MessageBubble(
-                                    key: ValueKey(m.id),
-                                    message: m,
-                                    mine: mine,
-                                    senderName: widget.isGroup && !mine && !sameSender ? sender?.displayName : null,
-                                    compact: sameSender,
-                                    reactions: reactions[m.id] ?? const [],
-                                    onReply: (m) => setState(() {
-                                      _replyTo = m;
-                                      if (_editing != null) _cancelEdit();
-                                    }),
-                                    onEdit: _startEdit,
-                                    onDelete: _delete,
-                                    canDeleteAny: _isOwner,
-                                    onSenderTap: sender == null ? null : () => _openProfile(sender),
-                                    onReact: (e) => _react(m, e, reactions[m.id] ?? const []),
-                                    receipt: mine && !widget.isStatus && msnap.hasData && m.type != 'call'
-                                        ? Peers.receipt(m.createdAt, others)
-                                        : null,
-                                  ),
-                                ],
-                              );
-                            },
-                          );
-                        },
+                        builder: (context, msnap) => StreamBuilder<Map<String, List<Vote>>>(
+                          stream: _votes,
+                          builder: (context, vsnap) {
+                            final votes = vsnap.data ?? const {};
+                            final others = (msnap.data ?? const {}).entries
+                                .where((e) => e.key != myId)
+                                .map((e) => e.value)
+                                .toList();
+                            return ListView.builder(
+                              reverse: true,
+                              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                              itemCount: msgs.length,
+                              itemBuilder: (context, i) {
+                                final m = msgs[i];
+                                final older = i + 1 < msgs.length ? msgs[i + 1] : null;
+                                final newDay = older == null || !DateUtils.isSameDay(older.createdAt, m.createdAt);
+                                final sameSender = !newDay && older.senderId == m.senderId;
+                                final mine = m.senderId == myId;
+                                final sender = _members[m.senderId];
+                                return Column(
+                                  children: [
+                                    if (newDay) _DateChip(date: m.createdAt),
+                                    MessageBubble(
+                                      key: ValueKey(m.id),
+                                      message: m,
+                                      mine: mine,
+                                      senderName: widget.isGroup && !mine && !sameSender ? sender?.displayName : null,
+                                      compact: sameSender,
+                                      reactions: reactions[m.id] ?? const [],
+                                      onReply: (m) => setState(() {
+                                        _replyTo = m;
+                                        if (_editing != null) _cancelEdit();
+                                      }),
+                                      onEdit: _startEdit,
+                                      onDelete: _delete,
+                                      canDeleteAny: _isOwner,
+                                      onSenderTap: sender == null ? null : () => _openProfile(sender),
+                                      onReact: (e) => _react(m, e, reactions[m.id] ?? const []),
+                                      receipt: mine && !widget.isStatus && msnap.hasData && m.type != 'call'
+                                          ? Peers.receipt(m.createdAt, others)
+                                          : null,
+                                      votes: votes[m.id] ?? const [],
+                                      people: _members,
+                                      onSelect: widget.isStatus ? null : () => _toggleSelect(m),
+                                      selecting: _selected.isNotEmpty,
+                                      selected: _selected.containsKey(m.id),
+                                    ),
+                                  ],
+                                );
+                              },
+                            );
+                          },
+                        ),
                       );
                     },
                   );

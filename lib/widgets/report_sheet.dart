@@ -6,7 +6,10 @@ import '../services/api.dart';
 import 'common.dart';
 
 /// Reports a message, with an optional note for the moderator.
-Future<void> reportMessage(BuildContext context, Message m) async {
+Future<void> reportMessage(BuildContext context, Message m) => reportMessages(context, [m]);
+
+/// Reports several messages with one note.
+Future<void> reportMessages(BuildContext context, List<Message> ms) async {
   final l = L.of(context);
   final controller = TextEditingController();
   final send = await showModalBottomSheet<bool>(
@@ -36,6 +39,8 @@ Future<void> reportMessage(BuildContext context, Message m) async {
     ),
   );
   if (send != true) return;
-  await Api.reportMessage(m, controller.text);
+  for (final m in ms) {
+    await Api.reportMessage(m, controller.text);
+  }
   if (context.mounted) toast(context, l.t('reportSent'));
 }

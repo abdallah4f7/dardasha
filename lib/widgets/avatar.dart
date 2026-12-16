@@ -38,11 +38,12 @@ class Avatar extends StatelessWidget {
   }
 }
 
-/// A green dot on the corner of [child] while the person is online.
+/// A dot on the corner of [child] while the person is online: green, or yellow while away.
 class OnlineDot extends StatelessWidget {
-  const OnlineDot({super.key, required this.online, required this.child});
+  const OnlineDot({super.key, required this.online, this.away = false, required this.child});
 
   final bool online;
+  final bool away;
   final Widget child;
 
   @override
@@ -59,7 +60,7 @@ class OnlineDot extends StatelessWidget {
             width: 14,
             height: 14,
             decoration: BoxDecoration(
-              color: const Color(0xFF2EC25A),
+              color: away ? const Color(0xFFF5B400) : const Color(0xFF2EC25A),
               shape: BoxShape.circle,
               border: Border.all(color: Theme.of(context).colorScheme.surface, width: 2),
             ),
