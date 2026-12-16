@@ -14,14 +14,16 @@ name: Release
 
 on:
   schedule:
-    # Thursday 3 December 2026, 2:00 PM in Saudi Arabia (11:00 AM UTC). GitHub can
-    # start scheduled jobs late, so it starts early and waits for the minute.
-    - cron: '45 10 3 12 *'
+    # Thursday 17 December 2026, 2:00 PM in Saudi Arabia (11:00 AM UTC). GitHub can
+    # start scheduled jobs late or skip one, so it tries every 10 minutes from an hour
+    # before until hours after: the first waits for the minute and publishes, the
+    # rest find no draft left and stop.
+    - cron: '*/10 10-14 17 12 *'
   workflow_dispatch:
     inputs:
       version:
         description: 'Version to publish'
-        default: '1.5.0'
+        default: '1.7.0'
       dry_run:
         description: 'Only check that everything is ready'
         type: boolean
@@ -34,8 +36,8 @@ permissions:
 concurrency: release
 
 env:
-  VERSION: ${{ inputs.version || '1.5.0' }}
-  PUBLISH_AT: '2026-12-03T11:00:00Z'
+  VERSION: ${{ inputs.version || '1.7.0' }}
+  PUBLISH_AT: '2026-12-17T11:00:00Z'
   PROJECT_REF: ltoemjqnzpivziwmxpjk
   SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
   GH_TOKEN: ${{ github.token }}
