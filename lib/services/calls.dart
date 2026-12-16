@@ -9,10 +9,12 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:uuid/uuid.dart';
 
 import '../config.dart';
+import '../l10n.dart';
 import '../models.dart';
 import '../pages/call_page.dart';
 import '../widgets/call_bubble.dart';
 import 'api.dart';
+import 'call_alert_stub.dart' if (dart.library.js_interop) 'call_alert_web.dart' as browser;
 import 'camera_fx.dart';
 import 'presence.dart';
 import 'push.dart';
@@ -40,6 +42,38 @@ class CallService {
   void start() {
     if (_inbox != null) return;
     _inbox = db.channel('calls:$myId').onBroadcast(event: 'signal', callback: _onSignal).subscribe();
+    if (kIsWeb) browser.onAction(_onBrowserAction);
+  }
+
+  /// Answer or Decline on the browser's call notification.
+  void _onBrowserAction(String action, String callId) {
+    final s = active;
+    if (s == null || s.callId != callId || s.outgoing || s.state != CallState.ringing) return;
+    if (action == 'answer') s.accept();
+    if (action == 'decline') s.decline();
+  }
+
+  /// In the browser, a call ringing in while the page is behind something else
+  /// pops up a notification with Answer and Decline, until it stops ringing.
+  void _alertBrowser(CallSession s, Profile from) {
+    if (!kIsWeb) return;
+    final context = navigatorKey.currentContext;
+    final l = context != null ? L.of(context) : L(true);
+    final kind = l.t(s.video ? 'incomingVideo' : 'incomingVoice');
+    browser.show(
+      callId: s.callId,
+      title: s.isGroup ? s.groupName! : from.displayName,
+      body: s.isGroup ? '${from.displayName} · $kind' : kind,
+      answer: l.t('accept'),
+      decline: l.t('decline'),
+    );
+    void done() {
+      if (s.state == CallState.ringing) return;
+      s.removeListener(done);
+      browser.hide(s.callId);
+    }
+
+    s.addListener(done);
   }
 
   Future<void> stop() async {
@@ -142,6 +176,7 @@ class CallService {
     s._peerFor(inviter)._offer = data['sdp'] as String?;
     active = s;
     navigatorKey.currentState?.push(MaterialPageRoute(builder: (_) => CallPage(session: s)));
+    _alertBrowser(s, inviter);
     if (_answerCallId == callId) {
       _answerCallId = null;
       s.accept();
