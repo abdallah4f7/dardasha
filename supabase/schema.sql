@@ -347,6 +347,8 @@ alter table public.push_tokens add column if not exists calls_on boolean not nul
 alter table public.push_tokens add column if not exists channel text check (length(channel) < 100);
 alter table public.push_tokens add column if not exists people jsonb not null default '{}'
   check (pg_column_size(people) < 20000);
+-- A browser's token (web/sw.js shows its pushes), not the phone app's.
+alter table public.push_tokens add column if not exists web boolean not null default false;
 
 -- ───────────── Deleting an account ─────────────
 -- Everything of theirs goes with the profile (on delete cascade); groups they

@@ -9,11 +9,13 @@ import 'api.dart';
 import 'presence.dart';
 import 'push.dart';
 import 'settings.dart';
-import 'web_notify_stub.dart' if (dart.library.js_interop) 'web_notify_web.dart' as browser;
+import 'browser_stub.dart' if (dart.library.js_interop) 'browser_web.dart' as browser;
+import 'web_push.dart';
 
 /// New messages as browser notifications, in the browser and the Windows app, while
 /// the page is open: for any chat but the one being looked at, and for that one too
-/// while its reader is away. (Phones get theirs through Firebase in push.dart.)
+/// while its reader is away. Where the browser gets pushes (web_push.dart), only
+/// while the page is on screen: otherwise web/sw.js shows the push.
 class WebAlerts {
   WebAlerts._();
 
@@ -46,7 +48,9 @@ class WebAlerts {
   static void _askOnce(PointerEvent e) {
     if (e is! PointerUpEvent) return;
     GestureBinding.instance.pointerRouter.removeGlobalRoute(_askOnce);
-    browser.ask();
+    browser.ask().then((p) {
+      if (p == 'granted') WebPush.register();
+    });
   }
 
   static Future<void> _arrived(Map<String, dynamic> m) async {
@@ -56,6 +60,7 @@ class WebAlerts {
     if (!Settings.messages || Peers.blocked.contains(sender) || browser.permission != 'granted') return;
     // Looking at this chat right now: it makes its own small sound instead.
     if (chat == Push.openConversation && Peers.instance.active) return;
+    if (WebPush.on && !browser.focused) return;
     final context = _nav?.currentContext;
     final l = context != null ? L.of(context) : L(true);
     try {
@@ -72,12 +77,12 @@ class WebAlerts {
         title: group ? (c['name'] as String? ?? '') : who,
         body: group ? '$who: $text' : text,
         tag: chat,
-        onTap: () => Push.openChat({
+        data: {
           'type': 'message',
           'conversation_id': chat,
           'is_group': '$group',
           'chat_title': group ? (c['name'] as String? ?? '') : '',
-        }),
+        },
       );
     } catch (_) {}
   }

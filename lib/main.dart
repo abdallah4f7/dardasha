@@ -23,6 +23,7 @@ import 'services/presence.dart';
 import 'services/push.dart';
 import 'services/settings.dart';
 import 'services/web_alerts.dart';
+import 'services/web_push.dart';
 
 final navigatorKey = GlobalKey<NavigatorState>();
 
@@ -37,6 +38,7 @@ Future<void> main() async {
   Accounts.start();
   CallService.instance.navigatorKey = navigatorKey;
   await Push.init(navigatorKey);
+  WebPush.init();
   IncomingShare.init(navigatorKey);
   runApp(const ChatApp());
 }

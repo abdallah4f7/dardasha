@@ -30,6 +30,7 @@ type Token = {
   calls_on: boolean;
   channel: string | null;
   people: Record<string, string> | null;
+  web: boolean;
 };
 
 // ───── Google OAuth token for FCM, cached until shortly before it expires ─────
@@ -78,29 +79,36 @@ async function accessToken() {
 // Everyone's phones when userIds is null.
 async function sendTo(userIds: string[] | null, push: Push) {
   if (userIds?.length === 0) return;
-  let q = admin.from('push_tokens').select('user_id, token, lang, messages_on, calls_on, channel, people');
+  let q = admin.from('push_tokens').select('user_id, token, lang, messages_on, calls_on, channel, people, web');
   if (userIds) q = q.in('user_id', userIds);
   const { data } = await q;
   // Each phone chose in its settings whether it wants calls and messages at all.
   // An ended call still goes through, so a ringing phone stops.
   const rows = ((data ?? []) as Token[]).filter((r) =>
-    push.call ? push.data.type !== 'call' || r.calls_on : push.data.type === 'app_update' || r.messages_on
+    push.call
+      ? push.data.type !== 'call' || r.calls_on
+      : push.data.type === 'app_update'
+        ? !r.web // the site updates itself
+        : r.messages_on
   );
   if (!rows.length) return;
   const auth = await accessToken();
   const reached = new Set<string>();
   await Promise.all(
-    rows.map(async ({ user_id, token, lang, channel, people }) => {
+    rows.map(async ({ user_id, token, lang, channel, people, web }) => {
+      const l: Lang = lang === 'en' ? 'en' : 'ar';
       // The phone made a channel for each sound it uses; the channel decides the sound.
       const channelId = (push.from && people?.[push.from]) || channel || 'messages_v2';
-      const message: Record<string, unknown> = {
-        token,
-        data: push.data,
-        android: push.call
-          ? { priority: 'HIGH', ttl: '45s' }
-          : { priority: 'HIGH', notification: { channel_id: channelId, tag: push.tag } },
-      };
-      if (push.notification) message.notification = push.notification(lang === 'en' ? 'en' : 'ar');
+      const message: Record<string, unknown> = web
+        ? webMessage(token, push, l)
+        : {
+          token,
+          data: push.data,
+          android: push.call
+            ? { priority: 'HIGH', ttl: '45s' }
+            : { priority: 'HIGH', notification: { channel_id: channelId, tag: push.tag } },
+        };
+      if (push.notification && !web) message.notification = push.notification(l);
       const res = await fetch(`https://fcm.googleapis.com/v1/projects/${account.project_id}/messages:send`, {
         method: 'POST',
         headers: { Authorization: `Bearer ${auth}`, 'Content-Type': 'application/json' },
@@ -120,6 +128,27 @@ async function sendTo(userIds: string[] | null, push: Push) {
     }),
   );
   if (push.reached) await Promise.all([...reached].map((id) => push.reached!(id)));
+}
+
+// A browser's push is data only: web/sw.js shows it, or not, if Mirsal is on screen.
+function webMessage(token: string, push: Push, lang: Lang) {
+  const d = push.data;
+  const shown = push.notification?.(lang);
+  const call = d.type === 'call'
+    ? {
+      title: d.from_name,
+      body: lang === 'ar'
+        ? (d.video === 'true' ? 'مكالمة فيديو واردة' : 'مكالمة صوتية واردة')
+        : (d.video === 'true' ? 'Incoming video call' : 'Incoming voice call'),
+      answer: lang === 'ar' ? 'رد' : 'Answer',
+      decline: lang === 'ar' ? 'رفض' : 'Decline',
+    }
+    : {};
+  return {
+    token,
+    data: { ...d, ...(shown ?? {}), ...call, ...(push.tag ? { tag: push.tag } : {}) },
+    webpush: { headers: { Urgency: 'high', TTL: push.call ? '45' : '86400' } },
+  };
 }
 
 const labels = {
