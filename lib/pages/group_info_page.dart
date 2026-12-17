@@ -27,6 +27,7 @@ class _GroupInfoPageState extends State<GroupInfoPage> {
   List<Profile>? _members;
   Set<String> _owners = {};
   String? _mainOwner;
+  SendRules? _rules;
   late String _name = widget.name;
   late String? _avatarUrl = widget.avatarUrl;
   bool _busy = false;
@@ -41,10 +42,11 @@ class _GroupInfoPageState extends State<GroupInfoPage> {
   }
 
   Future<void> _load() async {
-    final (m, owners, main) = await (
+    final (m, owners, main, rules) = await (
       Api.members(widget.conversationId),
       Api.admins(widget.conversationId),
       Api.groupCreator(widget.conversationId),
+      Api.sendRules(widget.conversationId),
     ).wait;
     // The main owner first, then the other owners, then everyone else.
     int rank(Profile p) => p.id == main ? 0 : (owners.contains(p.id) ? 1 : 2);
@@ -54,6 +56,7 @@ class _GroupInfoPageState extends State<GroupInfoPage> {
         _members = m;
         _owners = owners;
         _mainOwner = main;
+        _rules = rules;
       });
     }
   }
@@ -132,8 +135,16 @@ class _GroupInfoPageState extends State<GroupInfoPage> {
         false;
   }
 
+  bool _sends(String id) => _rules?.sends(id) ?? true;
+
+  Future<void> _setOwnersOnly(bool on) => _guard(() async {
+    await Api.setOwnersOnly(widget.conversationId, on);
+    await _load();
+  });
+
   Future<void> _memberMenu(Profile m) async {
     final l = L.of(context);
+    final sends = _sends(m.id);
     final choice = await showModalBottomSheet<String>(
       context: context,
       showDragHandle: true,
@@ -159,6 +170,11 @@ class _GroupInfoPageState extends State<GroupInfoPage> {
                   title: Text(l.t('makeOwner')),
                   onTap: () => Navigator.pop(c, 'owner'),
                 ),
+              ListTile(
+                leading: Icon(sends ? Icons.speaker_notes_off_outlined : Icons.chat_outlined),
+                title: Text(l.t(sends ? 'stopSending' : 'allowSending')),
+                onTap: () => Navigator.pop(c, 'send'),
+              ),
               if (_isMainOwner)
                 ListTile(
                   leading: const Icon(Icons.swap_horiz_rounded),
@@ -182,6 +198,13 @@ class _GroupInfoPageState extends State<GroupInfoPage> {
       case 'owner' || 'unowner':
         await _guard(() async {
           await Api.setOwner(widget.conversationId, m.id, choice == 'owner');
+          await _load();
+        });
+      case 'send':
+        // Back to nothing set when that is what the group does anyway.
+        final allow = !sends;
+        await _guard(() async {
+          await Api.setCanSend(widget.conversationId, m.id, allow == _rules?.usual(m.id) ? null : allow);
           await _load();
         });
       case 'transfer':
@@ -222,7 +245,9 @@ class _GroupInfoPageState extends State<GroupInfoPage> {
         appBar: AppBar(
           title: Text(l.t('groupInfo')),
           leading: BackButton(onPressed: _close),
-          bottom: _busy ? const PreferredSize(preferredSize: Size.fromHeight(2), child: LinearProgressIndicator()) : null,
+          bottom: _busy
+              ? const PreferredSize(preferredSize: Size.fromHeight(2), child: LinearProgressIndicator())
+              : null,
         ),
         body: ListView(
           children: [
@@ -265,6 +290,16 @@ class _GroupInfoPageState extends State<GroupInfoPage> {
               ),
             ),
             const SizedBox(height: 24),
+            if (_isOwner)
+              SwitchListTile(
+                secondary: const Icon(Icons.campaign_outlined),
+                title: Text(l.t('ownersOnly')),
+                subtitle: Text(l.t('ownersOnlyHint')),
+                value: _rules?.ownersOnly ?? false,
+                onChanged: _rules == null || _busy ? null : _setOwnersOnly,
+              )
+            else if (_rules?.ownersOnly ?? false)
+              ListTile(leading: const Icon(Icons.campaign_outlined), title: Text(l.t('onlyOwnersSend'))),
             ListTile(
               title: Text(
                 '${l.t('members')} (${members?.length ?? 0})',
@@ -281,7 +316,19 @@ class _GroupInfoPageState extends State<GroupInfoPage> {
               ListTile(
                 leading: Avatar(name: m.displayName, url: m.avatarUrl),
                 title: Text(m.id == myId ? l.t('you') : m.displayName),
-                subtitle: Text('@${m.username}', textDirection: TextDirection.ltr),
+                subtitle: Text.rich(
+                  TextSpan(
+                    children: [
+                      TextSpan(text: '@${m.username}'),
+                      if (!_sends(m.id))
+                        TextSpan(
+                          text: ' · ${l.t('cantSend')}',
+                          style: TextStyle(color: scheme.error),
+                        ),
+                    ],
+                  ),
+                  textDirection: TextDirection.ltr,
+                ),
                 trailing: _owners.contains(m.id)
                     ? Chip(
                         label: Text(l.t(m.id == _mainOwner ? 'mainOwner' : 'groupOwner')),

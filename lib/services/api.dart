@@ -9,6 +9,23 @@ import 'link_preview.dart';
 import 'push.dart';
 
 SupabaseClient get db => Supabase.instance.client;
+
+/// Who sends in a group (Api.sendRules).
+typedef SendRules = ({bool ownersOnly, String? mainOwner, Map<String, ({bool owner, bool? canSend})> members});
+
+extension SendRulesOf on SendRules {
+  /// The main owner always sends; anyone set apart as they were set; the rest
+  /// as the group goes.
+  bool sends(String userId) {
+    final m = members[userId];
+    if (m == null) return false;
+    return userId == mainOwner || (m.canSend ?? (!ownersOnly || m.owner));
+  }
+
+  /// What [sends] would say for [userId] without anything set for them.
+  bool usual(String userId) => !ownersOnly || (members[userId]?.owner ?? false);
+}
+
 String get myId => db.auth.currentUser!.id;
 
 const maxUploadBytes = 50 * 1024 * 1024;
@@ -85,6 +102,34 @@ class Api {
         .eq('role', 'admin');
     return {for (final r in rows) r['user_id'] as String};
   }
+
+  /// Who sends in a group: only its owners (a channel), or everyone; and the
+  /// people set apart from that, both ways.
+  static Future<SendRules> sendRules(String conversationId) async {
+    final c = await db.from('conversations').select('owners_only, created_by').eq('id', conversationId).single();
+    final rows = await db
+        .from('conversation_members')
+        .select('user_id, role, can_send')
+        .eq('conversation_id', conversationId);
+    return (
+      ownersOnly: c['owners_only'] == true,
+      mainOwner: c['created_by'] as String?,
+      members: {
+        for (final r in rows) r['user_id'] as String: (owner: r['role'] == 'admin', canSend: r['can_send'] as bool?),
+      },
+    );
+  }
+
+  /// Owners only (the database refuses anyone else).
+  static Future<void> setOwnersOnly(String conversationId, bool on) =>
+      db.from('conversations').update({'owners_only': on}).eq('id', conversationId);
+
+  /// [allow] null: as the group goes. Owners only, and never the main owner.
+  static Future<void> setCanSend(String conversationId, String userId, bool? allow) => db
+      .from('conversation_members')
+      .update({'can_send': allow})
+      .eq('conversation_id', conversationId)
+      .eq('user_id', userId);
 
   /// The main owner: whoever created the group, or was handed it.
   static Future<String?> groupCreator(String conversationId) async {

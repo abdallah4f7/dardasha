@@ -141,6 +141,11 @@ class _ChatPageState extends State<ChatPage> {
   final Map<String, Message> _edited = {};
   RealtimeChannel? _deletes;
 
+  /// Who sends in this group; kept up to date while the chat is open.
+  SendRules? _rules;
+  RealtimeChannel? _rulesChannel;
+  bool get _canSend => _rules?.sends(myId) ?? true;
+
   final _text = EmojiTextController();
   final _focus = FocusNode();
 
@@ -238,6 +243,28 @@ class _ChatPageState extends State<ChatPage> {
       Api.admins(widget.conversationId).then((owners) {
         if (mounted) setState(() => _isOwner = owners.contains(myId));
       });
+      _loadRules();
+      _rulesChannel = db
+          .channel('rules:${widget.conversationId}')
+          .onPostgresChanges(
+            event: PostgresChangeEvent.update,
+            schema: 'public',
+            table: 'conversations',
+            filter: PostgresChangeFilter(type: PostgresChangeFilterType.eq, column: 'id', value: widget.conversationId),
+            callback: (_) => _loadRules(),
+          )
+          .onPostgresChanges(
+            event: PostgresChangeEvent.all,
+            schema: 'public',
+            table: 'conversation_members',
+            filter: PostgresChangeFilter(
+              type: PostgresChangeFilterType.eq,
+              column: 'conversation_id',
+              value: widget.conversationId,
+            ),
+            callback: (_) => _loadRules(),
+          )
+          .subscribe();
     }
   }
 
@@ -246,6 +273,7 @@ class _ChatPageState extends State<ChatPage> {
     if (Push.openConversation == widget.conversationId) Push.openConversation = null;
     if (_deletes != null) db.removeChannel(_deletes!);
     if (_typingChannel != null) db.removeChannel(_typingChannel!);
+    if (_rulesChannel != null) db.removeChannel(_rulesChannel!);
     _typingTicker?.cancel();
     _seenTimer?.cancel();
     _life.dispose();
@@ -317,6 +345,21 @@ class _ChatPageState extends State<ChatPage> {
         _typingTicker = null;
       }
     });
+  }
+
+  Future<void> _loadRules() async {
+    try {
+      final rules = await Api.sendRules(widget.conversationId);
+      if (!mounted) return;
+      setState(() {
+        _rules = rules;
+        _isOwner = rules.members[myId]?.owner ?? _isOwner;
+        if (!_canSend) {
+          _emojis = false;
+          _replyTo = null;
+        }
+      });
+    } catch (_) {}
   }
 
   Future<void> _loadSeen() async {
@@ -1079,6 +1122,8 @@ class _ChatPageState extends State<ChatPage> {
               top: false,
               child: _block != null
                   ? _BlockedBar(blockedByMe: _block == 'me', onUnblock: _toggleBlock)
+                  : !_canSend
+                  ? _NoSendBar(text: l.t(_rules!.members[myId]?.canSend == false ? 'youCantSend' : 'onlyOwnersSend'))
                   : _locked
                   ? _LockedRecorder(
                       elapsed: _recElapsed,
@@ -1183,7 +1228,7 @@ class _ChatPageState extends State<ChatPage> {
                       ),
                     ),
             ),
-            if (_emojis && _block == null && !_recording)
+            if (_emojis && _block == null && _canSend && !_recording)
               SizedBox(
                 height: 280,
                 child: SafeArea(
@@ -1228,6 +1273,32 @@ class _BlockedBar extends StatelessWidget {
       ),
     );
   }
+}
+
+/// In place of the message box where this person can't send (a channel).
+class _NoSendBar extends StatelessWidget {
+  const _NoSendBar({required this.text});
+
+  final String text;
+
+  @override
+  Widget build(BuildContext context) => Padding(
+    padding: const EdgeInsets.fromLTRB(16, 14, 16, 16),
+    child: Row(
+      mainAxisAlignment: MainAxisAlignment.center,
+      children: [
+        Icon(Icons.campaign_outlined, size: 18, color: Theme.of(context).colorScheme.onSurfaceVariant),
+        const SizedBox(width: 8),
+        Flexible(
+          child: Text(
+            text,
+            textAlign: TextAlign.center,
+            style: TextStyle(color: Theme.of(context).colorScheme.onSurfaceVariant),
+          ),
+        ),
+      ],
+    ),
+  );
 }
 
 /// Above the mic while it is held: slide up to here to lock the recording.

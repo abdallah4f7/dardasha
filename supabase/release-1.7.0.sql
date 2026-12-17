@@ -103,3 +103,42 @@ end $$;
 -- Pushes to browsers (web/sw.js): their tokens are marked, as Firebase needs them
 -- sent differently from the phone app's.
 alter table public.push_tokens add column if not exists web boolean not null default false;
+
+-- ───── Channels: groups where only owners send ─────
+-- A group can be set so only its owners send (owners_only). Each member can also
+-- be set apart (can_send): true lets them send anyway, false stops them, even an
+-- owner; null follows the group. The main owner can always send. Owners change
+-- these; everyone can still react, vote and answer calls.
+alter table public.conversations add column if not exists owners_only boolean not null default false;
+alter table public.conversation_members add column if not exists can_send boolean;
+
+create or replace function public.can_send(conv uuid) returns boolean
+language sql security definer stable set search_path = public as $$
+  select coalesce((
+    select c.created_by = auth.uid() or coalesce(m.can_send, not c.owners_only or m.role = 'admin')
+    from conversation_members m join conversations c on c.id = m.conversation_id
+    where m.conversation_id = conv and m.user_id = auth.uid()
+  ), false);
+$$;
+revoke execute on function public.can_send(uuid) from anon, public;
+grant execute on function public.can_send(uuid) to authenticated;
+
+-- Restrictive: added to the other insert checks. Call records are written by
+-- whoever called, and calls stay open to everyone.
+drop policy if exists "msg_send_allowed" on public.messages;
+create policy "msg_send_allowed" on public.messages as restrictive for insert to authenticated
+  with check (type = 'call' or public.can_send(conversation_id));
+
+-- Every member may rename the group, but only owners say who sends.
+create or replace function public.guard_owners_only() returns trigger
+language plpgsql security definer set search_path = public as $$
+begin
+  if new.owners_only is distinct from old.owners_only and auth.uid() is not null
+     and not public.is_admin(new.id) then
+    raise exception 'only the group''s owners choose who sends';
+  end if;
+  return new;
+end $$;
+drop trigger if exists conversations_owners_only on public.conversations;
+create trigger conversations_owners_only before update on public.conversations
+  for each row execute function public.guard_owners_only();
