@@ -99,3 +99,7 @@ begin
     alter publication supabase_realtime add table public.poll_votes;
   end if;
 end $$;
+
+-- Pushes to browsers (web/sw.js): their tokens are marked, as Firebase needs them
+-- sent differently from the phone app's.
+alter table public.push_tokens add column if not exists web boolean not null default false;
