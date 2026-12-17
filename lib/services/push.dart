@@ -17,6 +17,7 @@ import '../pages/reports_page.dart';
 import 'api.dart';
 import 'calls.dart';
 import 'settings.dart';
+import 'web_push.dart';
 
 const _callNotificationId = 7;
 const _flagInsistent = 4; // Android Notification.FLAG_INSISTENT: keep ringing
@@ -168,6 +169,7 @@ class Push {
 
   /// After sign-in: ask for permission and save this device's token.
   static Future<void> register() async {
+    if (kIsWeb) return WebPush.register();
     if (!_ready) return;
     try {
       await _local
@@ -197,6 +199,7 @@ class Push {
   /// Tells the server what this phone wants: whether to notify at all, and with
   /// which sound (channel) for whom. Called after sign-in and after every change.
   static Future<void> syncSettings() async {
+    if (kIsWeb) return WebPush.syncSettings();
     if (!_ready) return;
     try {
       final token = await FirebaseMessaging.instance.getToken();
@@ -219,6 +222,7 @@ class Push {
 
   /// Before sign-out, so this phone stops getting the account's notifications.
   static Future<void> unregister() async {
+    if (kIsWeb) return WebPush.unregister();
     if (!_ready) return;
     try {
       final token = await FirebaseMessaging.instance.getToken();
@@ -328,6 +332,9 @@ class Push {
       return {};
     }
   }
+
+  /// Opens what a notification is about, for notifications shown outside Firebase.
+  static void openChat(Map<String, dynamic> d) => _open(d);
 
   static void _open(Map<String, dynamic> d, {String? action}) {
     final nav = _navigatorKey.currentState;

@@ -21,3 +21,13 @@ const FirebaseOptions? firebaseOptions = FirebaseOptions(
   projectId: 'dardasha-e9d10',
   storageBucket: 'dardasha-e9d10.firebasestorage.app',
 );
+
+// The same Firebase project's web app, for pushes to browsers (Firebase → Project
+// settings → Your apps → the web app's config). Null: browsers only get
+// notifications while Mirsal is open in them.
+const Map<String, String>? webFirebase = {
+  'apiKey': 'AIzaSyBsejHwp-5ntVGg1bnVCvgy31Yq5GD5fdo',
+  'appId': '1:1066556632145:web:2646a53c07f0320d585c70',
+  'messagingSenderId': '1066556632145',
+  'projectId': 'dardasha-e9d10',
+};
