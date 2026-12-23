@@ -1,0 +1,144 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>كل نسخ مرسال</title>
+<meta name="description" content="حمّل أي نسخة من مرسال (دردشة سابقاً)، من أول نسخة إلى أحدث نسخة.">
+<meta name="theme-color" content="#4F6BED">
+<link rel="icon" href="favicon.png">
+<link rel="apple-touch-icon" href="icon.png">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Tajawal:wght@400;500;700;800&display=swap" rel="stylesheet">
+<style>
+:root{
+  --bg:#F6F7FB; --card:#FFFFFF; --text:#1B1F2E; --muted:#6B7185; --line:#E4E7F0;
+  --brand:#4F6BED; --brand-ink:#FFFFFF; --soft:#EEF1FE; --old:#8A6B2E; --old-soft:#FBF3E2;
+}
+@media (prefers-color-scheme: dark){
+  :root:not([data-theme="light"]){
+    --bg:#10131C; --card:#181C28; --text:#ECEEF5; --muted:#9AA0B4; --line:#2A3042;
+    --brand:#6F87F5; --brand-ink:#0D1020; --soft:#1F2540; --old:#E0C07A; --old-soft:#2B2617;
+  }
+}
+:root[data-theme="dark"]{
+  --bg:#10131C; --card:#181C28; --text:#ECEEF5; --muted:#9AA0B4; --line:#2A3042;
+  --brand:#6F87F5; --brand-ink:#0D1020; --soft:#1F2540; --old:#E0C07A; --old-soft:#2B2617;
+}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--text);font-family:Tajawal,system-ui,sans-serif;line-height:1.6}
+.wrap{max-width:760px;margin:0 auto;padding:32px 16px 64px}
+header{text-align:center;margin-bottom:28px}
+header img{width:88px;height:88px;border-radius:22px;box-shadow:0 8px 24px rgba(79,107,237,.25)}
+h1{font-size:30px;margin:14px 0 4px;font-weight:800}
+.sub{color:var(--muted);margin:0 0 20px}
+.btns{display:flex;gap:10px;justify-content:center;flex-wrap:wrap}
+.btn{display:inline-flex;align-items:center;gap:8px;padding:12px 22px;border-radius:14px;font-weight:700;text-decoration:none;font-size:16px;border:1px solid transparent}
+.btn.main{background:var(--brand);color:var(--brand-ink)}
+.btn.ghost{background:var(--card);color:var(--text);border-color:var(--line)}
+.btn:hover{filter:brightness(1.06)}
+.note{background:var(--old-soft);color:var(--old);border-radius:12px;padding:10px 14px;font-size:14px;margin:0 0 24px}
+h2{font-size:18px;margin:28px 0 12px;color:var(--muted);font-weight:700}
+.list{position:relative;padding-right:22px}
+.list::before{content:"";position:absolute;right:7px;top:8px;bottom:8px;width:2px;background:var(--line)}
+.item{position:relative;background:var(--card);border:1px solid var(--line);border-radius:16px;padding:16px 18px;margin-bottom:12px}
+.item::before{content:"";position:absolute;right:-21px;top:22px;width:12px;height:12px;border-radius:50%;background:var(--card);border:3px solid var(--brand)}
+.item.old::before{border-color:var(--old)}
+.top{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.name{font-weight:800;font-size:18px}
+.chip{font-size:12px;padding:2px 10px;border-radius:99px;background:var(--soft);color:var(--brand);font-weight:700}
+.chip.old{background:var(--old-soft);color:var(--old)}
+.date{color:var(--muted);font-size:14px;margin-inline-start:auto}
+.notes{margin:10px 0 12px;padding-inline-start:18px;color:var(--text);font-size:15px}
+.notes li{margin:2px 0}
+.notes p{margin:0}
+.dl{display:inline-flex;align-items:center;gap:6px;background:var(--soft);color:var(--brand);padding:8px 14px;border-radius:10px;text-decoration:none;font-weight:700;font-size:14px}
+.dl small{color:var(--muted);font-weight:500}
+.latest{border:2px solid var(--brand)}
+.solo::before{display:none}
+footer{text-align:center;color:var(--muted);font-size:13px;margin-top:32px}
+.loading{text-align:center;color:var(--muted)}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <img src="icon.png" alt="">
+    <h1>كل نسخ مرسال</h1>
+    <p class="sub">من أول نسخة من دردشة إلى أحدث نسخة من مرسال</p>
+    <div class="btns">
+      <a class="btn main" href="https://abdallah4f7.github.io/mirsal/app/">ادخل مرسال</a>
+      <a class="btn ghost" id="latestBtn" href="https://github.com/abdallah4f7/mirsal/releases/latest/download/Dardasha.apk">حمّل أحدث نسخة</a>
+    </div>
+  </header>
+
+  <p class="note">إذا بتنزّل نسخة أقدم من اللي عندك، احذف مرسال من جوالك أول، وبعدين ثبّت النسخة القديمة. محادثاتك ما تروح، هي محفوظة في حسابك.</p>
+
+  <div id="desktop"></div>
+  <h2>نسخ الجوال (أندرويد)</h2>
+  <div class="list" id="list"><p class="loading">لحظة…</p></div>
+
+  <footer>أي نسخة جديدة تنزل تطلع هنا بروحها.</footer>
+</div>
+
+<script>
+const REPO = 'abdallah4f7/mirsal';
+const fmtDate = d => new Date(d).toLocaleDateString('ar-SA-u-ca-gregory', {day:'numeric', month:'long', year:'numeric'});
+const fmtSize = b => (b / 1048576).toFixed(0) + ' ميقا';
+const esc = s => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+
+function notes(body){
+  const lines = (body || '').replace(/^﻿/, '').split(/\r?\n/).map(l => l.trim()).filter(Boolean);
+  if (!lines.length) return '';
+  if (lines.every(l => /^[-*]\s/.test(l))) return '<ul class="notes">' + lines.map(l => '<li>' + esc(l.replace(/^[-*]\s+/, '')) + '</li>').join('') + '</ul>';
+  return '<div class="notes">' + lines.map(l => '<p>' + esc(l.replace(/^[-*]\s+/, '')) + '</p>').join('') + '</div>';
+}
+
+function normalize(r){
+  return {tag: r.tag ?? r.tag_name, name: r.name, date: r.date ?? r.published_at, body: r.body, pre: r.pre ?? r.prerelease,
+    assets: (r.assets || []).map(a => ({name: a.name, size: a.size, url: a.url && a.url.includes('/download/') ? a.url : a.browser_download_url}))};
+}
+
+function render(all){
+  const rels = all.map(normalize).filter(r => r.date);
+  const phone = rels.filter(r => /^v\d/.test(r.tag)).sort((a, b) => new Date(b.date) - new Date(a.date));
+  const desk = rels.find(r => r.tag === 'desktop');
+
+  document.getElementById('list').innerHTML = phone.map((r, i) => {
+    const old = !/مرسال/.test(r.name);
+    const apk = r.assets.find(a => a.name.endsWith('.apk'));
+    return `<div class="item ${old ? 'old' : ''} ${i === 0 ? 'latest' : ''}">
+      <div class="top">
+        <span class="name">${esc(r.name)}</span>
+        ${i === 0 ? '<span class="chip">الأحدث</span>' : ''}
+        ${old ? '<span class="chip old">دردشة</span>' : ''}
+        <span class="date">${fmtDate(r.date)}</span>
+      </div>
+      ${notes(r.body)}
+      ${apk ? `<a class="dl" href="${esc(apk.url)}">⬇ حمّل <small>${fmtSize(apk.size)}</small></a>` : ''}
+    </div>`;
+  }).join('');
+
+  if (desk) {
+    const exe = desk.assets.find(a => a.name.endsWith('.exe'));
+    if (exe) document.getElementById('desktop').innerHTML = `<h2>للكمبيوتر (ويندوز)</h2>
+      <div class="item solo"><div class="top"><span class="name">مرسال للكمبيوتر</span><span class="date">يتحدّث بروحه</span></div>
+      <p class="notes" style="padding:0">حمّله وافتحه، ويتحدّث تلقائياً مع كل تحديث.</p>
+      <a class="dl" href="${esc(exe.url)}">⬇ حمّل <small>${fmtSize(exe.size)}</small></a></div>`;
+  }
+}
+
+(async () => {
+  try {
+    const r = await fetch(`https://api.github.com/repos/${REPO}/releases?per_page=100`);
+    if (!r.ok) throw 0;
+    render((await r.json()).filter(x => !x.draft));
+  } catch {
+    try { render(await (await fetch('releases.json')).json()); }
+    catch { document.getElementById('list').innerHTML = '<p class="loading">ما قدرت أجيب النسخ الحين، جرّب بعد شوي.</p>'; }
+  }
+})();
+</script>
+</body>
+</html>
