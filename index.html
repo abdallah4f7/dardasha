@@ -73,7 +73,7 @@ footer{text-align:center;color:var(--muted);font-size:13px;margin-top:32px}
     </div>
   </header>
 
-  <p class="note">إذا بتنزّل نسخة أقدم من اللي عندك، احذف مرسال من جوالك أول، وبعدين ثبّت النسخة القديمة. محادثاتك ما تروح، هي محفوظة في حسابك.</p>
+  <p class="note">كل نسخة قديمة تنزل تطبيق لحاله بجنب مرسال، باسمها (مثل «دردشة 1.0.1»)، وما تمس مرسال اللي عندك. ادخل فيها بنفس حسابك، والرسائل توصل بينها وبين أحدث نسخة. الأشياء اللي جات بعدها ما تبان فيها صح.</p>
 
   <div id="desktop"></div>
   <h2>نسخ الجوال (أندرويد)</h2>
@@ -84,6 +84,10 @@ footer{text-align:center;color:var(--muted);font-size:13px;margin-top:32px}
 
 <script>
 const REPO = 'abdallah4f7/mirsal';
+// Each old version rebuilt as its own app (installs next to Mirsal): one release "apps" here.
+const APPS = 'https://github.com/abdallah4f7/dardasha/releases/download/apps/';
+let sideApps = null; // names of the side-by-side apps, when the list could be read
+const sideName = v => (/^1\.[0-5]\./.test(v) ? 'Dardasha-' : 'Mirsal-') + v + '.apk';
 const fmtDate = d => new Date(d).toLocaleDateString('ar-SA-u-ca-gregory', {day:'numeric', month:'long', year:'numeric'});
 const fmtSize = b => (b / 1048576).toFixed(0) + ' ميقا';
 const esc = s => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -107,7 +111,10 @@ function render(all){
 
   document.getElementById('list').innerHTML = phone.map((r, i) => {
     const old = !/مرسال/.test(r.name);
-    const apk = r.assets.find(a => a.name.endsWith('.apk'));
+    const v = r.tag.replace(/^v/, '');
+    const side = sideName(v);
+    const hasSide = i > 0 && (sideApps ? sideApps.has(side) : true);
+    const apk = hasSide ? {url: APPS + side, size: sideApps?.get(side)} : r.assets.find(a => a.name.endsWith('.apk'));
     return `<div class="item ${old ? 'old' : ''} ${i === 0 ? 'latest' : ''}">
       <div class="top">
         <span class="name">${esc(r.name)}</span>
@@ -116,7 +123,7 @@ function render(all){
         <span class="date">${fmtDate(r.date)}</span>
       </div>
       ${notes(r.body)}
-      ${apk ? `<a class="dl" href="${esc(apk.url)}">⬇ حمّل <small>${fmtSize(apk.size)}</small></a>` : ''}
+      ${apk ? `<a class="dl" href="${esc(apk.url)}">⬇ ${hasSide ? 'حمّلها بجنب مرسال' : 'حمّل'}${apk.size ? ` <small>${fmtSize(apk.size)}</small>` : ''}</a>${v === '1.0.0' ? '<p class="notes" style="padding:0;color:var(--muted)">هذي أول نسخة، كانت قبل ما ينربط التطبيق بالسيرفر، فما تقدر تدخل فيها.</p>' : ''}` : ''}
     </div>`;
   }).join('');
 
@@ -130,6 +137,10 @@ function render(all){
 }
 
 (async () => {
+  try {
+    const a = await fetch('https://api.github.com/repos/abdallah4f7/dardasha/releases/tags/apps');
+    if (a.ok) sideApps = new Map((await a.json()).assets.map(x => [x.name, x.size]));
+  } catch {}
   try {
     const r = await fetch(`https://api.github.com/repos/${REPO}/releases?per_page=100`);
     if (!r.ok) throw 0;
